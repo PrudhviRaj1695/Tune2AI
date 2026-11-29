@@ -279,9 +279,9 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *, void *) {
     load("opencl", "libggml-opencl.so");
     // The Vulkan backend needs Vulkan 1.1 entry points, which the loader has from Android 9 (API 28).
     if (android_get_device_api_level() >= 28) load("vulkan", "libggml-vulkan.so");
-#ifdef TUNE2AI_HAS_HEXAGON
+    // NPU: present only when libggml-hexagon.so (and the libggml-htp-vNN.so DSP skels) are in the APK,
+    // see sdk-llama/src/main/jniLibs/README.md. Without them this is a harmless no-op.
     load("hexagon", "libggml-hexagon.so");
-#endif
     llama_backend_init();
     return JNI_VERSION_1_6;
 }

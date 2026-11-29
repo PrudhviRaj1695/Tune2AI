@@ -29,6 +29,10 @@
         android:supportsRtl="true"
         android:theme="@style/AppTheme"
         android:usesCleartextTraffic="false">
+        <!-- Qualcomm NPU: Android 12+ blocks apps from loading vendor libraries unless declared. The Hexagon
+             backend (libggml-hexagon.so, opt-in build) opens the CDSP RPC driver; optional, so phones
+             without it still install and run on CPU/GPU. -->
+        <uses-native-library android:name="libcdsprpc.so" android:required="false" />
         <activity
             android:name=".MainActivity"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout"

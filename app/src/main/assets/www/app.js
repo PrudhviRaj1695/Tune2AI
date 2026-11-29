@@ -944,7 +944,13 @@ function setStatus(stateName, label) {
   status.textContent = label;
 }
 
-function setMetrics(first = "—", tps = "—", tokens = "—", total = "—") {
+/** "NPU (Hexagon, HTP)" -> "NPU"; "Remote" stays. */
+function shortHardware(hardware) {
+  return hardware ? hardware.split(" ")[0] : "";
+}
+
+function setMetrics(first = "—", tps = "—", tokens = "—", total = "—", hardware = "—") {
+  $("#m-hardware").textContent = hardware || "—";
   $("#m-first").textContent = first;
   $("#m-tps").textContent = tps;
   $("#m-tokens").textContent = tokens;
@@ -1016,7 +1022,7 @@ function liveSource(prompt, emit) {
     if (e.type === "completed") {
       const firstMs = e.firstTokenMillis ?? first ?? 0;
       const tps = Math.round((e.tokens * 1000) / Math.max(1, e.totalMillis - firstMs));
-      emit({ type: "completed", tokens: e.tokens, tps, totalMs: e.totalMillis, firstMs });
+      emit({ type: "completed", tokens: e.tokens, tps, totalMs: e.totalMillis, firstMs, hardware: e.hardware || null });
     } else {
       emit(e); // failed or cancelled
     }
@@ -1303,19 +1309,22 @@ function run(text) {
       items.forEach((li) => { li.dataset.state = "done"; });
       $(".step-time", items[4]).textContent = `${stats.totalMs} ms`;
       setStatus("ok", "Completed");
-      setMetrics(`${((firstMs ?? 0) / 1000).toFixed(2)} s`, `${stats.tps} tok/s`, `${stats.tokens} tok`, `${(stats.totalMs / 1000).toFixed(1)} s`);
+      setMetrics(`${((firstMs ?? 0) / 1000).toFixed(2)} s`, `${stats.tps} tok/s`, `${stats.tokens} tok`, `${(stats.totalMs / 1000).toFixed(1)} s`, shortHardware(stats.hardware));
+      if (stats.hardware) { // the first run loads the model, so the planned "Inference" line may not know the hardware yet
+        $(".step-text small", items[4]).textContent = `${model.backend} on ${stats.hardware} · streaming`;
+      }
       renderAnswer(msg);
       renderSourceChips(msg);
       foot.innerHTML = `
         <button class="foot-action" type="button" data-copy-reply aria-label="Copy reply">${svgIcon("i-copy")}</button>
         <button class="foot-action" type="button" data-retry aria-label="Ask again">${svgIcon("i-refresh")}</button>
-        <button class="stats" type="button" data-open="trace" aria-label="Open run trace">${svgIcon("i-activity")}${((firstMs ?? 0) / 1000).toFixed(2)} s · ${stats.tps} tok/s</button>`;
+        <button class="stats" type="button" data-open="trace" aria-label="Open run trace">${svgIcon("i-activity")}${((firstMs ?? 0) / 1000).toFixed(2)} s · ${stats.tps} tok/s${stats.hardware ? ` · ${shortHardware(stats.hardware)}` : ""}</button>`;
     } else {
       items.forEach((li) => { if (li.dataset.state === "active") li.dataset.state = "cancelled"; });
       const failed = result === "failed";
       setStatus(failed ? "failed" : "cancelled", failed ? "Failed" : "Cancelled");
       if (firstMs === null) setMetrics();
-      else { $("#m-tps").textContent = "—"; $("#m-tokens").textContent = "—"; $("#m-total").textContent = "—"; }
+      else { $("#m-tps").textContent = "—"; $("#m-tokens").textContent = "—"; $("#m-total").textContent = "—"; $("#m-hardware").textContent = "—"; }
       if (msg._raw.trim()) renderAnswer(msg);
       else answer.remove();
       if (failed) {
@@ -1332,7 +1341,7 @@ function run(text) {
       state.chat.messages.push({
         role: "assistant", text: msg._raw, refs: msg._refs, tools: msg._tools || [], model: model.short,
         remote, mode: state.mode, status: result,
-        stats: result === "ok" ? { firstMs: firstMs ?? 0, tps: stats.tps } : null, at: Date.now(),
+        stats: result === "ok" ? { firstMs: firstMs ?? 0, tps: stats.tps, hardware: stats.hardware || null } : null, at: Date.now(),
       });
       saveChat();
     }
@@ -1523,7 +1532,7 @@ function addSavedAssistant(m, prompt) {
   $(".msg-foot", msg).innerHTML = m.status === "cancelled" ? `<span class="chip" data-state="cancelled">Cancelled</span>` : `
     <button class="foot-action" type="button" data-copy-reply aria-label="Copy reply">${svgIcon("i-copy")}</button>
     <button class="foot-action" type="button" data-retry aria-label="Ask again">${svgIcon("i-refresh")}</button>
-    ${m.stats ? `<span class="stats">${svgIcon("i-activity")}${(m.stats.firstMs / 1000).toFixed(2)} s · ${m.stats.tps} tok/s</span>` : ""}`;
+    ${m.stats ? `<span class="stats">${svgIcon("i-activity")}${(m.stats.firstMs / 1000).toFixed(2)} s · ${m.stats.tps} tok/s${m.stats.hardware ? ` · ${shortHardware(m.stats.hardware)}` : ""}</span>` : ""}`;
 }
 
 function openChat(id) {

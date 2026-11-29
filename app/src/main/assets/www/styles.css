@@ -569,7 +569,8 @@ input[role="switch"]:disabled, .segmented input:disabled + span { opacity: .45; 
 .metrics { display: grid; grid-template-columns: 1fr 1fr; margin-bottom: 20px; padding: 0; overflow: hidden; }
 .metric { padding: 14px 16px; }
 .metric:nth-child(odd) { border-right: 1px solid var(--line); }
-.metric:nth-child(-n+2) { border-bottom: 1px solid var(--line); }
+.metric:nth-child(-n+4) { border-bottom: 1px solid var(--line); }
+.metric:last-child { grid-column: 1 / -1; border-right: 0; } /* "Ran on" (NPU / GPU / CPU) */
 .metric span { display: block; color: var(--ink-3); font-size: 11px; }
 .metric strong { display: block; font-size: 24px; font-weight: 650; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 

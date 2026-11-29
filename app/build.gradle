@@ -6,6 +6,14 @@ android {
     namespace 'com.tune2ai.studio'
     compileSdk 36
 
+    packaging {
+        jniLibs {
+            // The NPU's DSP loads its libggml-htp-vNN.so by file path, so native libraries must be extracted
+            // to disk at install instead of being mapped from inside the APK.
+            useLegacyPackaging = true
+        }
+    }
+
     defaultConfig {
         applicationId 'com.tune2ai.studio'
         minSdk 26

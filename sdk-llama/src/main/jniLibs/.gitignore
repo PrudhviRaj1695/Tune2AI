@@ -1,0 +1,2 @@
+# Prebuilt NPU backend: run scripts/build-hexagon.sh (needs Docker). Not committed.
+*.so

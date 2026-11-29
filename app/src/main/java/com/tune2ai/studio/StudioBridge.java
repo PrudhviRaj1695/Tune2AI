@@ -114,6 +114,7 @@ final class StudioBridge {
                     null,
                     Collections.singletonMap("today", MainActivity.today()));
             String prompt = req.getString("prompt");
+            runModels.put(id, "remote".equals(req.optString("backend")) ? "remote" : req.isNull("model") ? "" : req.getString("model"));
             Cancellable handle = "Agent".equals(req.optString("mode"))
                     ? ai.getAgent().stream(prompt, agentToolsFor(req), new AgentLimits(8, 6), options, event -> deliver(id, event))
                     : ai.getChat().session(sessionOf(req)).stream(prompt, options, event -> deliver(id, event));
@@ -1146,6 +1147,24 @@ final class StudioBridge {
                 "1");
     }
 
+    /** Request id -> model id the page asked for ("" = default, "remote" = remote backend), to report the hardware used. */
+    private final java.util.Map<String, String> runModels = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** "NPU (Hexagon, HTP)", "GPU (…)", "CPU" or "Remote" for a finished request; null when unknown. */
+    private String hardwareUsed(String requestId) {
+        String model = runModels.remove(requestId);
+        if (model == null) return null;
+        if ("remote".equals(model)) return "Remote";
+        if (!model.isEmpty()) return LlamaBackend.hardwareOf(model);
+        for (ModelInfo info : ai.getModels().listBlocking()) { // default model: the loaded chat model
+            if (info.getState() instanceof ModelState.Loaded && info.getDescriptor().getTasks().contains(Task.CHAT)) {
+                String h = LlamaBackend.hardwareOf(info.getDescriptor().getId());
+                if (h != null) return h;
+            }
+        }
+        return null;
+    }
+
     private void deliver(String id, Tune2AIEvent event) {
         JSONObject o = new JSONObject();
         try {
@@ -1166,6 +1185,8 @@ final class StudioBridge {
                 o.put("tokens", c.getUsage().getOutputTokens());
                 o.put("firstTokenMillis", c.getUsage().getFirstTokenMillis() == null ? JSONObject.NULL : c.getUsage().getFirstTokenMillis());
                 o.put("totalMillis", c.getUsage().getTotalMillis());
+                String hw = hardwareUsed(id);
+                if (hw != null) o.put("hardware", hw);
             } else if (event instanceof Tune2AIEvent.Cancelled) {
                 o.put("type", "cancelled");
             } else if (event instanceof Tune2AIEvent.Failed) {
