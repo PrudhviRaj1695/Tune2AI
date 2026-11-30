@@ -532,6 +532,7 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border: 3px s
 
 .switch-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 52px; cursor: pointer; }
 .switch-row + .switch-row { border-top: 1px solid var(--line); }
+.private-mode-row { margin-top: 10px; padding: 0 4px; }
 .switch-row strong { display: block; font-size: 14px; font-weight: 600; }
 .switch-row small { display: block; color: var(--ink-3); font-size: 12px; }
 input[role="switch"] {
@@ -548,11 +549,11 @@ input[role="switch"]:disabled, .segmented input:disabled + span { opacity: .45; 
 
 .remote-form { display: grid; gap: 12px; margin-top: 12px; }
 .field { display: grid; gap: 4px; color: var(--ink-2); font-size: 12px; font-weight: 600; }
-.field input {
+.field input, .field select {
   min-height: 42px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px;
   background: var(--surface-2); color: var(--ink); font: 15px var(--font);
 }
-.field input:focus { outline: none; border-color: var(--ink-3); }
+.field input:focus, .field select:focus { outline: none; border-color: var(--ink-3); }
 
 /* Trace */
 .status {

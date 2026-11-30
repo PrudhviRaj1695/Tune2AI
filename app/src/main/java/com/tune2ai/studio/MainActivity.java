@@ -50,7 +50,8 @@ public final class MainActivity extends Activity {
         for (Tool tool : agentTools.tools()) builder.addTool(tool);
         ai = builder
                 .addBackend(new LlamaBackend(LlamaBackend.defaultThreads(), true, getFilesDir()))
-                .addBackend(new RemoteBackend(() -> remote.baseUrl, () -> remote.apiKey))
+                .addBackend(new RemoteBackend(() -> remote.baseUrl, () -> remote.apiKey, "remote", true,
+                        15_000, 60_000, () -> remote.provider))
                 // v5: asks for Markdown structure (Studio renders it) and knows the date, so questions about
                 // "today" or "next Friday" over calendar and message sources make sense.
                 .addPromptTemplate(new PromptTemplate("helpful-assistant", 5, SYSTEM_PROMPT, Collections.singleton("today")))
