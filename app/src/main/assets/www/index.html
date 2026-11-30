@@ -224,13 +224,24 @@
             <label><input type="radio" name="execution" value="remote" /><span><svg class="icon"><use href="#i-cloud" /></svg>Remote</span></label>
           </div>
           <p class="hint" id="execution-hint">Runs on this phone. Nothing leaves the device.</p>
+          <label class="switch-row private-mode-row">
+            <span><strong>Private mode</strong><small>Disable local models without a verified open-source license.</small></span>
+            <input type="checkbox" role="switch" id="private-mode" />
+          </label>
           <div id="hardware-group" hidden>
             <p class="hint" id="hardware-now" role="status"></p>
             <div class="segmented" id="hardware-options" role="radiogroup" aria-label="Hardware for on-device models"></div>
             <p class="hint" id="hardware-detail"></p>
           </div>
           <div class="card remote-form" id="remote-form" hidden>
-            <label class="field"><span>API base URL</span><input id="remote-url" type="url" inputmode="url" placeholder="https://api.example.com/v1" autocomplete="off" spellcheck="false" /></label>
+            <label class="field"><span>Provider</span>
+              <select id="remote-provider">
+                <option value="openai">GPT · OpenAI</option>
+                <option value="anthropic">Claude · Anthropic</option>
+                <option value="gemini">Gemini · Google</option>
+              </select>
+            </label>
+            <label class="field"><span>API base URL</span><input id="remote-url" type="url" inputmode="url" placeholder="https://api.openai.com/v1" autocomplete="off" spellcheck="false" /></label>
             <label class="field"><span>API key</span><input id="remote-key" type="password" placeholder="Kept in memory only" autocomplete="off" /></label>
             <label class="field"><span>Model</span><input id="remote-model" type="text" placeholder="For example gpt-4o-mini or qwen2.5" autocomplete="off" spellcheck="false" /></label>
             <button class="button" type="button" id="remote-save">Save remote endpoint</button>

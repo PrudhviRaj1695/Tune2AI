@@ -31,8 +31,8 @@ import java.net.SocketTimeoutException
 import java.net.URL
 
 /**
- * Runs models on a remote server that speaks the OpenAI-compatible Chat Completions API
- * (OpenAI, vLLM, Ollama, llama.cpp server, and most hosted providers) — FR-INF-5.
+ * Runs remote models through OpenAI-compatible Chat Completions, Anthropic Messages, or Gemini
+ * streaming APIs — FR-INF-5.
  *
  * Register models with `format = RemoteBackend.FORMAT` and `path` = the server's model name.
  *
@@ -41,6 +41,7 @@ import java.net.URL
  *   the emulator's alias for the development machine).
  * @param apiKey called for every request; the key is sent as a Bearer token and never stored or logged.
  * @param requireApiKey false for local servers that need no key.
+ * @param provider selects "openai", "anthropic", or "gemini"; defaults to "openai".
  */
 class RemoteBackend @JvmOverloads constructor(
     private val baseUrl: () -> String?,
@@ -49,6 +50,7 @@ class RemoteBackend @JvmOverloads constructor(
     private val requireApiKey: Boolean = true,
     private val connectTimeoutMillis: Int = 15_000,
     private val readTimeoutMillis: Int = 60_000,
+    private val provider: () -> String = { "openai" },
 ) : InferenceBackend {
 
     /** A fixed API root; fails immediately if it is not allowed. */
@@ -60,7 +62,8 @@ class RemoteBackend @JvmOverloads constructor(
         requireApiKey: Boolean = true,
         connectTimeoutMillis: Int = 15_000,
         readTimeoutMillis: Int = 60_000,
-    ) : this({ baseUrl }, apiKey, id, requireApiKey, connectTimeoutMillis, readTimeoutMillis) {
+        provider: () -> String = { "openai" },
+    ) : this({ baseUrl }, apiKey, id, requireApiKey, connectTimeoutMillis, readTimeoutMillis, provider) {
         validateBaseUrl(baseUrl)?.let { throw IllegalArgumentException(it) }
     }
 
@@ -81,7 +84,9 @@ class RemoteBackend @JvmOverloads constructor(
 
     /** Confirms the server lists the model (GET /models). */
     override suspend fun load(model: ModelDescriptor): LoadedModel = withContext(Dispatchers.IO) {
-        val conn = open("GET", "/models")
+        val selectedProvider = provider()
+        if (selectedProvider == "anthropic" || selectedProvider == "gemini") return@withContext RemoteModel(model)
+        val conn = open("GET", "/models", selectedProvider)
         try {
             checkStatus(conn, model)
             val ids = Json.parseToJsonElement(conn.inputStream.bufferedReader().readText())
@@ -99,23 +104,65 @@ class RemoteBackend @JvmOverloads constructor(
 
     override fun generate(model: LoadedModel, request: GenerateRequest): Flow<String> = channelFlow {
         val descriptor = (model as RemoteModel).descriptor
-        val body = buildJsonObject {
-            put("model", descriptor.path)
-            put("stream", true)
-            put("max_tokens", request.maxTokens)
-            put("temperature", request.temperature)
-            put("messages", buildJsonArray {
-                request.messages.forEach { m ->
-                    add(buildJsonObject {
-                        put("role", m.role.name.lowercase())
-                        put("content", m.content)
+        val selectedProvider = provider()
+        val path = when (selectedProvider) {
+            "anthropic" -> "/messages"
+            "gemini" -> "/models/${java.net.URLEncoder.encode(descriptor.path, "UTF-8")}:streamGenerateContent?alt=sse"
+            else -> "/chat/completions"
+        }
+        val body = when (selectedProvider) {
+            "anthropic" -> buildJsonObject {
+                put("model", descriptor.path)
+                put("stream", true)
+                put("max_tokens", request.maxTokens)
+                put("temperature", request.temperature)
+                request.messages.firstOrNull { it.role.name.equals("SYSTEM", true) }?.let { put("system", it.content) }
+                put("messages", buildJsonArray {
+                    request.messages.filterNot { it.role.name.equals("SYSTEM", true) }.forEach { m ->
+                        add(buildJsonObject {
+                            put("role", if (m.role.name.equals("ASSISTANT", true)) "assistant" else "user")
+                            put("content", m.content)
+                        })
+                    }
+                })
+            }
+            "gemini" -> buildJsonObject {
+                put("contents", buildJsonArray {
+                    request.messages.filterNot { it.role.name.equals("SYSTEM", true) }.forEach { m ->
+                        add(buildJsonObject {
+                            put("role", if (m.role.name.equals("ASSISTANT", true)) "model" else "user")
+                            put("parts", buildJsonArray { add(buildJsonObject { put("text", m.content) }) })
+                        })
+                    }
+                })
+                request.messages.firstOrNull { it.role.name.equals("SYSTEM", true) }?.let { system ->
+                    put("systemInstruction", buildJsonObject {
+                        put("parts", buildJsonArray { add(buildJsonObject { put("text", system.content) }) })
                     })
                 }
-            })
+                put("generationConfig", buildJsonObject {
+                    put("maxOutputTokens", request.maxTokens)
+                    put("temperature", request.temperature)
+                })
+            }
+            else -> buildJsonObject {
+                put("model", descriptor.path)
+                put("stream", true)
+                put("max_tokens", request.maxTokens)
+                put("temperature", request.temperature)
+                put("messages", buildJsonArray {
+                    request.messages.forEach { m ->
+                        add(buildJsonObject {
+                            put("role", m.role.name.lowercase())
+                            put("content", m.content)
+                        })
+                    }
+                })
+            }
         }.toString()
 
         coroutineScope {
-            val conn = withContext(Dispatchers.IO) { open("POST", "/chat/completions", body) }
+            val conn = withContext(Dispatchers.IO) { open("POST", path, body, selectedProvider) }
             // Closing the connection is the only way to interrupt a blocking read when cancelled.
             val watcher = launch {
                 try {
@@ -129,7 +176,7 @@ class RemoteBackend @JvmOverloads constructor(
                     checkStatus(conn, descriptor)
                     for (data in conn.inputStream.bufferedReader().sseData()) {
                         if (data == "[DONE]") break
-                        delta(data)?.takeIf { it.isNotEmpty() }?.let { send(it) }
+                        delta(data, selectedProvider)?.takeIf { it.isNotEmpty() }?.let { send(it) }
                     }
                 }
             } catch (e: IOException) {
@@ -142,7 +189,7 @@ class RemoteBackend @JvmOverloads constructor(
         }
     }
 
-    private fun open(method: String, path: String, body: String? = null): HttpURLConnection {
+    private fun open(method: String, path: String, body: String? = null, selectedProvider: String = provider()): HttpURLConnection {
         val base = baseUrl()?.trimEnd('/')?.takeIf { it.isNotBlank() }
             ?: throw Tune2AIException.BackendFailure("No remote API URL configured")
         validateBaseUrl(base)?.let { throw Tune2AIException.BackendFailure(it) }
@@ -151,7 +198,14 @@ class RemoteBackend @JvmOverloads constructor(
         conn.connectTimeout = connectTimeoutMillis
         conn.readTimeout = readTimeoutMillis
         conn.setRequestProperty("Accept", if (body != null) "text/event-stream" else "application/json")
-        apiKey()?.takeIf { it.isNotBlank() }?.let { conn.setRequestProperty("Authorization", "Bearer $it") }
+        apiKey()?.takeIf { it.isNotBlank() }?.let {
+            when (selectedProvider) {
+                "anthropic" -> conn.setRequestProperty("x-api-key", it)
+                "gemini" -> conn.setRequestProperty("x-goog-api-key", it)
+                else -> conn.setRequestProperty("Authorization", "Bearer $it")
+            }
+        }
+        if (selectedProvider == "anthropic") conn.setRequestProperty("anthropic-version", "2023-06-01")
         if (body != null) {
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", "application/json")
@@ -177,9 +231,21 @@ class RemoteBackend @JvmOverloads constructor(
         else -> Tune2AIException.BackendFailure("Could not reach the remote API: ${e.javaClass.simpleName}", e)
     }
 
-    private fun delta(data: String): String? = runCatching {
-        val choice = Json.parseToJsonElement(data).jsonObject["choices"]?.jsonArray?.firstOrNull()?.jsonObject
-        (choice?.get("delta") as? JsonObject)?.get("content")?.let { (it as? JsonPrimitive)?.contentOrNull }
+    private fun delta(data: String, selectedProvider: String): String? = runCatching {
+        val root = Json.parseToJsonElement(data).jsonObject
+        when (selectedProvider) {
+            "anthropic" -> {
+                if (root["type"]?.jsonPrimitive?.contentOrNull != "content_block_delta") null
+                else (root["delta"] as? JsonObject)?.get("text")?.let { (it as? JsonPrimitive)?.contentOrNull }
+            }
+            "gemini" -> root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
+                ?.get("content")?.jsonObject?.get("parts")?.jsonArray?.firstOrNull()?.jsonObject
+                ?.get("text")?.jsonPrimitive?.contentOrNull
+            else -> {
+                val choice = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject
+                (choice?.get("delta") as? JsonObject)?.get("content")?.let { (it as? JsonPrimitive)?.contentOrNull }
+            }
+        }
     }.getOrElse { throw Tune2AIException.BackendFailure("The remote API sent an unreadable stream event") }
 
     companion object {

@@ -69,6 +69,7 @@ final class StudioBridge {
     private final AtomicBoolean downloadCancelled = new AtomicBoolean();
     private volatile String downloadingId;
     private final Map<String, Cancellable> running = new ConcurrentHashMap<>();
+    private final Map<String, String> requestModels = new ConcurrentHashMap<>();
     private final KnowledgeConnector connector;
     private final ExecutorService indexer = Executors.newSingleThreadExecutor();
     private volatile JSONObject indexing; // current indexing progress, or null
@@ -105,6 +106,14 @@ final class StudioBridge {
         try {
             JSONObject req = new JSONObject(requestJson);
             String id = req.getString("id");
+            if (settingsPrefs().getBoolean("privateMode", false) && !"remote".equals(req.optString("backend"))) {
+                String requestedModel = req.optString("model", "");
+                ModelAdvisor.Entry known = ModelAdvisor.find(requestedModel);
+                if (known == null || !known.openSource) {
+                    notice("Private mode blocks this local model because its license is not verified as open source.");
+                    return;
+                }
+            }
             RequestOptions options = new RequestOptions(
                     req.isNull("model") ? null : req.getString("model"),
                     req.isNull("backend") ? null : req.getString("backend"),
@@ -114,6 +123,7 @@ final class StudioBridge {
                     null,
                     Collections.singletonMap("today", MainActivity.today()));
             String prompt = req.getString("prompt");
+            requestModels.put(id, "remote".equals(req.optString("backend")) ? "remote" : req.optString("model", ""));
             Cancellable handle = "Agent".equals(req.optString("mode"))
                     ? ai.getAgent().stream(prompt, agentToolsFor(req), new AgentLimits(8, 6), options, event -> deliver(id, event))
                     : ai.getChat().session(sessionOf(req)).stream(prompt, options, event -> deliver(id, event));
@@ -174,6 +184,7 @@ final class StudioBridge {
                     .put("promptVersion", p.contains("prompt") ? p.getInt("promptVersion", FIRST_CUSTOM_VERSION) : 5)
                     .put("redact", ai.getPrivacy().getRedactSensitive())
                     .put("remoteContext", ai.getPrivacy().getPersonalContextWithRemote())
+                    .put("privateMode", p.getBoolean("privateMode", false))
                     .put("chunking", ai.getKnowledge().getChunking().getId())
                     .put("neighbors", ai.getKnowledge().getIncludeNeighbors())
                     .put("strategies", strategies)
@@ -336,6 +347,36 @@ final class StudioBridge {
         running.clear();
     }
 
+    /** Private mode disables local models without a verified open-source license. */
+    @JavascriptInterface
+    public void setPrivateMode(boolean enabled) {
+        settingsPrefs().edit().putBoolean("privateMode", enabled).apply();
+        if (enabled) {
+            ModelAdvisor.Entry downloading = ModelAdvisor.find(downloadingId == null ? "" : downloadingId);
+            if (downloading != null && !downloading.openSource) downloadCancelled.set(true);
+            for (Map.Entry<String, String> run : requestModels.entrySet()) {
+                String modelId = run.getValue();
+                ModelAdvisor.Entry known = ModelAdvisor.find(modelId);
+                if (!"remote".equals(modelId) && (known == null || !known.openSource)) {
+                    Cancellable handle = running.remove(run.getKey());
+                    if (handle != null) handle.cancel();
+                }
+            }
+        }
+        io.execute(() -> {
+            if (enabled) {
+                for (ModelInfo info : ai.getModels().listBlocking()) {
+                    if (RemoteBackend.FORMAT.equals(info.getDescriptor().getFormat())) continue;
+                    ModelAdvisor.Entry known = ModelAdvisor.find(info.getDescriptor().getId());
+                    if ((known == null || !known.openSource) && info.getState() instanceof ModelState.Loaded) {
+                        ai.getModels().unloadBlocking(info.getDescriptor().getId());
+                    }
+                }
+            }
+            modelsChanged();
+        });
+    }
+
     /**
      * Sets the remote endpoint. Returns an error message, or "" on success. The key stays in memory;
      * an empty key keeps the current one.
@@ -344,12 +385,15 @@ final class StudioBridge {
     public String setRemote(String json) {
         try {
             JSONObject o = new JSONObject(json);
+            String provider = o.optString("provider", "openai").trim();
+            if (!Arrays.asList("openai", "anthropic", "gemini").contains(provider)) return "Choose GPT, Claude, or Gemini.";
             String url = o.optString("baseUrl").trim();
             String model = o.optString("model").trim();
             String key = o.optString("apiKey").trim();
             if (url.isEmpty() || model.isEmpty()) return "Enter the API base URL and a model name.";
             String invalid = RemoteBackend.validateBaseUrl(url);
             if (invalid != null) return invalid;
+            remote.provider = provider;
             remote.baseUrl = url;
             remote.model = model;
             if (!key.isEmpty()) remote.apiKey = key;
@@ -369,6 +413,7 @@ final class StudioBridge {
     public String remoteStatus() {
         JSONObject o = new JSONObject();
         try {
+            o.put("provider", remote.provider == null ? "openai" : remote.provider);
             o.put("baseUrl", remote.baseUrl == null ? "" : remote.baseUrl);
             o.put("model", remote.model == null ? "" : remote.model);
             o.put("hasKey", remote.apiKey != null && !remote.apiKey.isEmpty());
@@ -393,6 +438,8 @@ final class StudioBridge {
                 o.put("id", m.getId());
                 o.put("name", m.getName());
                 o.put("format", m.getFormat());
+                ModelAdvisor.Entry known = ModelAdvisor.find(m.getId());
+                o.put("openSource", known != null && known.openSource);
                 o.put("sizeBytes", new File(m.getPath()).length());
                 o.put("memoryBytes", m.getMemoryBytes());
                 o.put("tasks", new JSONArray(m.getTasks().stream().map(Enum::name).collect(java.util.stream.Collectors.toList())));
@@ -509,13 +556,16 @@ final class StudioBridge {
             d.put("supported", supported);
             o.put("device", d);
             JSONArray models = new JSONArray();
-            for (ModelAdvisor.Assessment a : ModelAdvisor.assess(mem.totalMem, mem.availMem, freeStorage, supported, gpuRunsQ4_0())) {
+            boolean privateMode = settingsPrefs().getBoolean("privateMode", false);
+            for (ModelAdvisor.Assessment a : ModelAdvisor.assess(
+                    mem.totalMem, mem.availMem, freeStorage, supported, gpuRunsQ4_0(), privateMode)) {
                 JSONObject m = new JSONObject();
                 m.put("id", a.entry.id);
                 m.put("name", a.entry.name);
                 m.put("sizeBytes", a.entry.sizeBytes);
                 m.put("memoryBytes", a.entry.memoryBytes());
                 m.put("blurb", a.entry.blurb);
+                m.put("openSource", a.entry.openSource);
                 m.put("fit", a.fit.name().toLowerCase(Locale.ROOT).replace('_', '-'));
                 m.put("reason", a.reason);
                 m.put("installed", installed.contains(a.entry.id));
@@ -554,8 +604,9 @@ final class StudioBridge {
         boolean supported = Arrays.asList(Build.SUPPORTED_ABIS).contains("arm64-v8a")
                 || Arrays.asList(Build.SUPPORTED_ABIS).contains("x86_64");
         ModelAdvisor.Assessment assessment = null;
+        boolean privateMode = settingsPrefs().getBoolean("privateMode", false);
         for (ModelAdvisor.Assessment candidate : ModelAdvisor.assess(
-                mem.totalMem, mem.availMem, freeStorage, supported, gpuRunsQ4_0())) {
+                mem.totalMem, mem.availMem, freeStorage, supported, gpuRunsQ4_0(), privateMode)) {
             if (candidate.entry.id.equals(entry.id)) {
                 assessment = candidate;
                 break;
@@ -1201,6 +1252,7 @@ final class StudioBridge {
         }
         if (event instanceof Tune2AIEvent.Terminal) {
             running.remove(id);
+            requestModels.remove(id);
             modelsChanged(); // load state may have changed
         }
         callJs("window.tune2ai && window.tune2ai.onEvent(" + o + ")");

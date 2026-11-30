@@ -52,7 +52,7 @@ const MODES = {
   },
 };
 
-const state = { chat: null, view: "chat", mode: "Chat", execution: "local", model: "llama", memory: true, run: null, hasRun: false, sources: null };
+const state = { chat: null, view: "chat", mode: "Chat", execution: "local", model: "llama", memory: true, run: null, hasRun: false, sources: null, privateMode: false };
 const els = {
   conversation: $("#conversation"),
   empty: $("#empty-state"),
@@ -120,10 +120,13 @@ document.addEventListener("keydown", (event) => {
 
 /* ---------- Setup ---------- */
 function renderModels() {
-  const empty = live && Object.keys(MODELS).length === 0
-    ? `<p class="hint">No models yet. Import a GGUF file, for example SmolLM2 or Qwen2.5 Instruct.</p>` : "";
+  const visibleModels = state.privateMode
+    ? Object.fromEntries(Object.entries(MODELS).filter(([, model]) => model.openSource === true || model.unavailable))
+    : MODELS;
+  const empty = live && Object.keys(visibleModels).length === 0
+    ? `<p class="hint">${state.privateMode ? "No verified open-source local models are available yet. Get one from the catalog below." : "No models yet. Import a GGUF file, for example SmolLM2 or Qwen2.5 Instruct."}</p>` : "";
   const importButton = live ? `<div class="button-row"><button class="button" type="button" data-import>${svgIcon("i-plus")}Import a .gguf model</button></div>` : "";
-  $("#model-list").innerHTML = empty + Object.entries(MODELS).map(([key, m]) => `
+  $("#model-list").innerHTML = empty + Object.entries(visibleModels).map(([key, m]) => `
     <label class="model-option${m.unavailable ? " is-unavailable" : ""}" ${m.unavailable ? `data-unavailable-model="${key}"` : ""}>
       <input type="radio" name="model" value="${key}" ${key === state.model ? "checked" : ""} ${m.unavailable ? "disabled" : ""} />
       <span class="mono-tile" aria-hidden="true">${m.mono}</span>
@@ -168,7 +171,10 @@ const bestModel = () => device?.models.find((m) => m.fit === "best") || null;
 
 function loadDevice() {
   device = live ? JSON.parse(bridge.deviceInfo()) : PREVIEW_DEVICE;
-  device.models.forEach((m) => { if (m.downloading && !downloads[m.id]) downloads[m.id] = { received: 0, total: m.sizeBytes }; });
+  device.models.forEach((m) => {
+    if (typeof m.openSource !== "boolean") m.openSource = !m.id.startsWith("llama-");
+    if (m.downloading && !downloads[m.id]) downloads[m.id] = { received: 0, total: m.sizeBytes };
+  });
   renderCatalog();
 }
 
@@ -184,7 +190,9 @@ function renderCatalog() {
       <span><b>${gb(d.freeStorageBytes)}</b>Free storage</span>
     </div>`;
   const busy = Object.keys(downloads).length > 0;
-  const ordered = [...device.models].sort((a, b) => (b.fit === "best") - (a.fit === "best")); // best first, then by size
+  const ordered = device.models
+    .filter((m) => !state.privateMode || m.openSource === true)
+    .sort((a, b) => (b.fit === "best") - (a.fit === "best")); // best first, then by size
   $("#catalog").innerHTML = ordered.map((m) => {
     const dl = downloads[m.id];
     const ok = m.fit === "best" || m.fit === "fits";
@@ -719,7 +727,8 @@ function loadLiveModels() {
   state.remoteModel = all.find((m) => m.format === "remote") || null;
   loadDevice(); // get a fresh available-RAM snapshot before enabling installed models
   const fitsNow = new Map(device?.models.map((m) => [m.id, m]) || []);
-  const list = all.filter((m) => m.format !== "remote" && (m.tasks || ["CHAT"]).includes("CHAT"));
+  const list = all.filter((m) => m.format !== "remote" && (m.tasks || ["CHAT"]).includes("CHAT")
+    && (!state.privateMode || m.openSource === true));
   MODELS = Object.fromEntries(list.map((m) => {
     const assessment = fitsNow.get(m.id);
     const stateUnavailable = m.state === "Unavailable" || m.state === "Failed" ? m.reason : null;
@@ -730,7 +739,8 @@ function loadLiveModels() {
       backend: "llama.cpp",
       mono: "GG",
       size: formatBytes(m.sizeBytes),
-      state: m.state === "Unloaded" ? "Ready" : m.state,
+        state: m.state === "Unloaded" ? "Ready" : m.state,
+      openSource: m.openSource === true,
       hardwareNote: m.hardwareNote || null,
       hardware: m.hardware || null, // set once the model is loaded: "CPU", "GPU (…)" or "NPU (…)"
       unavailable: stateUnavailable || memoryUnavailable,
@@ -754,14 +764,55 @@ function contextItems() {
   ].filter(Boolean);
 }
 
+function loadPrivateMode() {
+  state.privateMode = live ? Boolean(JSON.parse(bridge.settings()).privateMode) : state.privateMode;
+  $("#private-mode").checked = state.privateMode;
+  const remote = live ? JSON.parse(bridge.remoteStatus()) : null;
+  if (remote?.provider) $("#remote-provider").value = remote.provider;
+  if (remote?.baseUrl) $("#remote-url").value = remote.baseUrl;
+  if (remote?.model) $("#remote-model").value = remote.model;
+  if (!remote?.baseUrl) {
+    const preset = PROVIDERS[$("#remote-provider").value];
+    $("#remote-url").value = preset.url;
+    $("#remote-model").value = preset.model;
+  }
+  if (live) loadLiveModels();
+}
+
+$("#private-mode").addEventListener("change", () => {
+  state.privateMode = $("#private-mode").checked;
+  if (live) bridge.setPrivateMode(state.privateMode);
+  if (live) loadLiveModels();
+  else if (!state.privateMode) MODELS = { ...MODELS, llama: { ...MODELS.llama, openSource: false }, onnx: { ...MODELS.onnx, openSource: false } };
+  if (live || device) loadDevice();
+  renderModels();
+  renderCatalog();
+  renderRuntime();
+  toast(state.privateMode ? "Private mode is on. Non-open-source local models are disabled." : "Private mode is off.");
+});
+
+const PROVIDERS = {
+  openai: { url: "https://api.openai.com/v1", model: "gpt-4o-mini" },
+  anthropic: { url: "https://api.anthropic.com/v1", model: "claude-haiku-4-5-20251001" },
+  gemini: { url: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-3.8-flash" },
+};
+
+$("#remote-provider").addEventListener("change", () => {
+  const preset = PROVIDERS[$("#remote-provider").value];
+  if (!preset) return;
+  $("#remote-url").value = preset.url;
+  $("#remote-model").value = preset.model;
+});
+
 function remoteHint() {
   const s = JSON.parse(bridge.remoteStatus());
   if (s.unavailable) return `Not ready: ${s.unavailable}.`;
-  return `Sends requests to ${s.baseUrl}. Same route, same events.`;
+  return `Sends requests to ${s.baseUrl} using ${s.provider}. Requests stream through the selected provider API.`;
 }
 
 $("#remote-save").addEventListener("click", () => {
   const error = bridge.setRemote(JSON.stringify({
+    provider: $("#remote-provider").value,
     baseUrl: $("#remote-url").value,
     apiKey: $("#remote-key").value,
     model: $("#remote-model").value,
@@ -1637,6 +1688,7 @@ if (live) {
 }
 if (!live) loadDevice();
 loadSettings();
+loadPrivateMode();
 loadKnowledge();
 loadConnections();
 if (live && bridge.takeOpenSources()) showView("sources");

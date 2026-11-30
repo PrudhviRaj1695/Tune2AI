@@ -5,6 +5,7 @@ package com.tune2ai.studio;
  * never written to disk or logs, and is forgotten when the app process ends (NFR-2).
  */
 final class RemoteSettings {
+    volatile String provider = "openai";
     volatile String baseUrl;
     volatile String apiKey;
     volatile String model;

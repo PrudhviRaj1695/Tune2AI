@@ -33,14 +33,20 @@ final class ModelAdvisor {
         final String url;
         final long sizeBytes;     // exact size of the file on Hugging Face
         final String blurb;
+        final boolean openSource; // true for OSI open-source licenses (Apache 2.0), false for proprietary/custom licenses (Llama)
 
-        Entry(String name, String repo, String fileName, long sizeBytes, String blurb) {
+        Entry(String name, String repo, String fileName, long sizeBytes, String blurb, boolean openSource) {
             this.id = fileName.substring(0, fileName.length() - ".gguf".length()).toLowerCase(java.util.Locale.ROOT);
             this.name = name;
             this.fileName = fileName;
             this.url = "https://huggingface.co/" + repo + "/resolve/main/" + fileName;
             this.sizeBytes = sizeBytes;
             this.blurb = blurb;
+            this.openSource = openSource;
+        }
+
+        Entry(String name, String repo, String fileName, long sizeBytes, String blurb) {
+            this(name, repo, fileName, sizeBytes, blurb, true);
         }
 
         /** Same formula as LlamaBackend.estimateMemoryBytes, from the known file size. */
@@ -52,26 +58,26 @@ final class ModelAdvisor {
     /** Smallest first. Sizes and file names checked against the Hugging Face repos. */
     static final List<Entry> CATALOG = Collections.unmodifiableList(Arrays.asList(
             new Entry("SmolLM2 135M", "bartowski/SmolLM2-135M-Instruct-GGUF",
-                    "SmolLM2-135M-Instruct-Q8_0.gguf", 144_811_360L, "Tiny and fast. Good for testing, weak answers."),
+                    "SmolLM2-135M-Instruct-Q8_0.gguf", 144_811_360L, "Tiny and fast. Good for testing, weak answers.", true),
             new Entry("SmolLM2 360M", "bartowski/SmolLM2-360M-Instruct-GGUF",
-                    "SmolLM2-360M-Instruct-Q4_K_M.gguf", 270_590_880L, "Small and quick on older phones."),
+                    "SmolLM2-360M-Instruct-Q4_K_M.gguf", 270_590_880L, "Small and quick on older phones.", true),
             new Entry("Qwen2.5 0.5B", "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
-                    "qwen2.5-0.5b-instruct-q4_k_m.gguf", 491_400_032L, "Smallest model that handles Agent tools."),
+                    "qwen2.5-0.5b-instruct-q4_k_m.gguf", 491_400_032L, "Smallest model that handles Agent tools.", true),
             // Q4_0 builds run on the GPU (OpenCL) on Adreno phones; Q4_K_M runs on the CPU there (D11).
             new Entry("Llama 3.2 1B GPU", "bartowski/Llama-3.2-1B-Instruct-GGUF",
-                    "Llama-3.2-1B-Instruct-Q4_0.gguf", 773_025_920L, "Runs on the GPU on Snapdragon phones. Fast."),
+                    "Llama-3.2-1B-Instruct-Q4_0.gguf", 773_025_920L, "Runs on the GPU on Snapdragon phones. Fast.", false),
             new Entry("Llama 3.2 1B", "bartowski/Llama-3.2-1B-Instruct-GGUF",
-                    "Llama-3.2-1B-Instruct-Q4_K_M.gguf", 807_694_464L, "Balanced quality and speed."),
+                    "Llama-3.2-1B-Instruct-Q4_K_M.gguf", 807_694_464L, "Balanced quality and speed.", false),
             new Entry("Qwen2.5 1.5B", "Qwen/Qwen2.5-1.5B-Instruct-GGUF",
-                    "qwen2.5-1.5b-instruct-q4_k_m.gguf", 1_117_320_736L, "Better answers and tool use."),
+                    "qwen2.5-1.5b-instruct-q4_k_m.gguf", 1_117_320_736L, "Better answers and tool use.", true),
             new Entry("Llama 3.2 3B GPU", "bartowski/Llama-3.2-3B-Instruct-GGUF",
-                    "Llama-3.2-3B-Instruct-Q4_0.gguf", 1_921_909_280L, "Runs on the GPU on Snapdragon phones. Strong quality."),
+                    "Llama-3.2-3B-Instruct-Q4_0.gguf", 1_921_909_280L, "Runs on the GPU on Snapdragon phones. Strong quality.", false),
             new Entry("Llama 3.2 3B", "bartowski/Llama-3.2-3B-Instruct-GGUF",
-                    "Llama-3.2-3B-Instruct-Q4_K_M.gguf", 2_019_377_696L, "Strong quality for general chat and tool use."),
+                    "Llama-3.2-3B-Instruct-Q4_K_M.gguf", 2_019_377_696L, "Strong quality for general chat and tool use.", false),
             new Entry("Qwen2.5 7B", "Qwen/Qwen2.5-7B-Instruct-GGUF",
-                    "qwen2.5-7b-instruct-q4_k_m.gguf", 4_680_750_080L, "Larger model for testing quality and memory limits."),
+                    "qwen2.5-7b-instruct-q4_k_m.gguf", 4_680_750_080L, "Larger model for testing quality and memory limits.", true),
             new Entry("Llama 3.1 8B", "bartowski/Meta-Llama-3.1-8B-Instruct-GGUF",
-                    "Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf", 4_920_000_000L, "Large model for high-memory phones and stress testing.")));
+                    "Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf", 4_920_000_000L, "Large model for high-memory phones and stress testing.", false)));
 
     /**
      * Offline embedding models for the Sources tab's search by meaning, smallest first. All run on
@@ -116,36 +122,32 @@ final class ModelAdvisor {
     private ModelAdvisor() {}
 
     /**
-     * Rates every catalog entry for a phone. The largest entry that fits is {@link Fit#BEST}.
-     *
-     * @param totalRamBytes total memory the OS reports (ActivityManager.MemoryInfo.totalMem)
-     * @param availableRamBytes memory currently available to apps (ActivityManager.MemoryInfo.availMem)
-     * @param freeStorageBytes free space where models are stored
-     * @param supportedAbi whether the phone runs one of the ABIs llama.cpp is built for
-     */
-    static List<Assessment> assess(long totalRamBytes, long availableRamBytes, long freeStorageBytes,
-            boolean supportedAbi) {
-        return assess(totalRamBytes, availableRamBytes, freeStorageBytes, supportedAbi, false);
-    }
-
-    /**
      * Rates every catalog entry. {@link Fit#BEST} is the model with the best speed and quality trade-off, not the
      * largest: on a phone CPU a 3B model reads a prompt at a third of a 1B model's speed, and 7B/8B models write
      * only a few words a second. So the CPU pick is at most {@link #CPU_FAST_BYTES}; with a GPU that runs Q4_0
      * models (Adreno, OpenCL) the GPU builds are preferred and may go up to 3B. Models above
-     * {@link #LARGE_BYTES} are offered but never recommended.
+     * {@link #LARGE_BYTES} are offered but never recommended. Private mode excludes local models without
+     * a verified open-source license.
      *
+     * @param totalRamBytes total memory the OS reports (ActivityManager.MemoryInfo.totalMem)
+     * @param availableRamBytes memory currently available to apps (ActivityManager.MemoryInfo.availMem)
+     * @param freeStorageBytes free space where models are stored
+     * @param supportedAbi whether the phone runs an ABI supported by llama.cpp
      * @param gpuQ4_0 whether this phone has a GPU that runs Q4_0 models
+     * @param privateMode whether to exclude models without a verified open-source license
      */
     static List<Assessment> assess(long totalRamBytes, long availableRamBytes, long freeStorageBytes,
-            boolean supportedAbi, boolean gpuQ4_0) {
+            boolean supportedAbi, boolean gpuQ4_0, boolean privateMode) {
         long budget = Math.min((long) (totalRamBytes * RAM_BUDGET), availableRamBytes);
         List<Assessment> out = new ArrayList<>();
         int best = -1;
         for (Entry e : CATALOG) {
             Fit fit;
             String reason;
-            if (!supportedAbi) {
+            if (privateMode && !e.openSource) {
+                fit = Fit.UNSUPPORTED;
+                reason = "Disabled in Private mode (non-open source license).";
+            } else if (!supportedAbi) {
                 fit = Fit.UNSUPPORTED;
                 reason = "This phone's processor type is not supported (needs 64-bit ARM or x86).";
             } else if (e.memoryBytes() > budget) {
@@ -171,6 +173,16 @@ final class ModelAdvisor {
         return out;
     }
 
+    static List<Assessment> assess(long totalRamBytes, long availableRamBytes, long freeStorageBytes,
+            boolean supportedAbi, boolean gpuQ4_0) {
+        return assess(totalRamBytes, availableRamBytes, freeStorageBytes, supportedAbi, gpuQ4_0, false);
+    }
+
+    static List<Assessment> assess(long totalRamBytes, long availableRamBytes, long freeStorageBytes,
+            boolean supportedAbi) {
+        return assess(totalRamBytes, availableRamBytes, freeStorageBytes, supportedAbi, false, false);
+    }
+
     /** Files above this are never recommended (7B/8B: a few words a second on a phone). */
     static final long LARGE_BYTES = 2_500_000_000L;
     /** Largest file recommended when the model runs on the CPU (Qwen2.5 1.5B). */
@@ -193,7 +205,7 @@ final class ModelAdvisor {
 
     /** Compatibility helper for JVM callers that only have the total-memory estimate. */
     static List<Assessment> assess(long totalRamBytes, long freeStorageBytes, boolean supportedAbi) {
-        return assess(totalRamBytes, (long) (totalRamBytes * RAM_BUDGET), freeStorageBytes, supportedAbi);
+        return assess(totalRamBytes, (long) (totalRamBytes * RAM_BUDGET), freeStorageBytes, supportedAbi, false);
     }
 
     static Entry find(String id) {
