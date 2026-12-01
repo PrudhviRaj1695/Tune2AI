@@ -26,33 +26,17 @@ const currentModel = () => {
 };
 const formatBytes = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`);
 
-const MODES = {
-  Chat: {
-    title: "Ask anything.",
-    copy: "Private by design. Every request runs through the same path your app will use.",
-    placeholder: "Message Tune2AI…",
-    suggestions: ["How does on-device inference protect user data?", "When does my Lisbon flight leave?", "Compare 3B and 8B models on a mid-range phone"],
-    reply: (c) => c.remote
-      ? `This request went to the **Remote API** backend over HTTPS and streamed back as SSE events.\n\n- Routing, context assembly, and events are **identical** to an on-device run\n- Switching back is one setting\n\nUse remote for large models or long contexts; keep on-device as the default for privacy and offline use.`
-      : `**Prompts and outputs never leave this phone.** ${c.backend} runs ${c.model} locally, so:\n\n- There is **no server** that could log your data\n- Replies keep working **offline**\n- Nothing is shared with a third party\n\n### The trade-off\n\n| | On-device | Remote |\n|---|---|---|\n| Privacy | Stays on the phone | Sent over HTTPS |\n| Works offline | Yes | No |\n| Model size | Up to ~3B | Any |\n\nThe Model Manager checks free memory before loading and unloads idle models under pressure, so your app stays responsive.\n\nWant me to draft the privacy note for your release?`,
-  },
-  Agent: {
-    title: "Give the agent a task.",
-    copy: "It looks things up in your sources, messages, and calendar, then prepares actions like a text or an event. Nothing is sent until you tap it.",
-    placeholder: "Describe a task for the agent…",
-    suggestions: ["Find my flight details in my sources and add them to my calendar", "Summarize today's calendar and my latest messages", "Text Mom that I'll be 10 minutes late"],
-    reply: () => `Done in 3 of 6 allowed steps.\n\n1 · resource_monitor → 3.6 GB free, thermal nominal\n2 · list_models → 1 loaded, 1 ready\n3 · Drafted the plan below\n\nLoading a second model fits now, but unload it when the app goes to the background. Every tool input was validated against its schema before it ran.`,
-  },
-  Workflow: {
-    title: "Chain steps into one run.",
-    copy: "Workflows checkpoint after each step, so a run can resume after the app restarts.",
-    placeholder: "Describe the workflow input…",
-    suggestions: ["Summarize → classify → draft a reply to a support ticket", "Translate, check tone, then shorten", "Extract action items from meeting notes"],
-    reply: () => `Workflow finished: 3 of 3 steps.\n\nSummarize → 2 sentences\nClassify → "billing question"\nDraft reply → 86 words, friendly tone\n\nEach step was checkpointed to local storage, so this run could resume after an app restart without repeating completed steps.`,
-  },
+const CHAT_COPY = {
+  title: "Ask anything.",
+  copy: "Private by design.",
+  placeholder: "Message Tune2AI…",
+  suggestions: ["How does on-device inference protect user data?", "When does my Lisbon flight leave?", "Compare 3B and 8B models on a mid-range phone"],
+  reply: (c) => c.remote
+    ? `This request went to the **Remote API** backend over HTTPS and streamed back as SSE events.\n\n- Routing, context assembly, and events are **identical** to an on-device run\n- Switching back is one setting\n\nUse remote for large models or long contexts; keep on-device as the default for privacy and offline use.`
+    : `**Prompts and outputs never leave this phone.** ${c.backend} runs ${c.model} locally, so:\n\n- There is **no server** that could log your data\n- Replies keep working **offline**\n- Nothing is shared with a third party\n\n### The trade-off\n\n| | On-device | Remote |\n|---|---|---|\n| Privacy | Stays on the phone | Sent over HTTPS |\n| Works offline | Yes | No |\n| Model size | Up to ~3B | Any |\n\nThe Model Manager checks free memory before loading and unloads idle models under pressure, so your app stays responsive.\n\nWant me to draft the privacy note for your release?`,
 };
 
-const state = { chat: null, view: "chat", mode: "Chat", execution: "local", model: "llama", memory: true, run: null, hasRun: false, sources: null, privateMode: false };
+const state = { favorite: null, chat: null, view: "chat", execution: "local", model: "llama", run: null, hasRun: false, sources: null, privateMode: false };
 const els = {
   conversation: $("#conversation"),
   empty: $("#empty-state"),
@@ -92,8 +76,7 @@ function openSheet(id) {
   const title = $("h2", sheet);
   title.tabIndex = -1;
   title.focus({ preventScroll: true });
-  if (id === "trace") $("#trace-dot").hidden = true;
-  if (id === "setup" && device) {
+  if (id === "models" && device) {
     if (live) loadLiveModels();
     else loadDevice();
   } // fresh free RAM and storage
@@ -120,17 +103,17 @@ document.addEventListener("keydown", (event) => {
 
 /* ---------- Setup ---------- */
 function renderModels() {
-  const visibleModels = state.privateMode
-    ? Object.fromEntries(Object.entries(MODELS).filter(([, model]) => model.openSource === true || model.unavailable))
-    : MODELS;
+  // The starred (default) model comes first.
+  const visibleModels = Object.fromEntries(Object.entries(MODELS).sort(([x], [y]) => (y === state.favorite) - (x === state.favorite)));
   const empty = live && Object.keys(visibleModels).length === 0
-    ? `<p class="hint">${state.privateMode ? "No verified open-source local models are available yet. Get one from the catalog below." : "No models yet. Import a GGUF file, for example SmolLM2 or Qwen2.5 Instruct."}</p>` : "";
-  const importButton = live ? `<div class="button-row"><button class="button" type="button" data-import>${svgIcon("i-plus")}Import a .gguf model</button></div>` : "";
+    ? `<p class="hint">No models yet. Import a GGUF file, for example SmolLM2 or Qwen2.5 Instruct.</p>` : "";
+  const importButton = live ? `<div class="button-row"><button class="import-row" type="button" data-import><span class="model-text"><strong>Import a model</strong><small>.gguf file supported</small></span><span class="import-action">Choose file</span></button></div>` : "";
   $("#model-list").innerHTML = empty + Object.entries(visibleModels).map(([key, m]) => `
     <label class="model-option${m.unavailable ? " is-unavailable" : ""}" ${m.unavailable ? `data-unavailable-model="${key}"` : ""}>
       <input type="radio" name="model" value="${key}" ${key === state.model ? "checked" : ""} ${m.unavailable ? "disabled" : ""} />
       <span class="mono-tile" aria-hidden="true">${m.mono}</span>
-      <span class="model-text"><strong>${escapeHtml(m.name)}</strong><small>${escapeHtml(`${m.backend} · ${m.size}${m.hardware ? ` · ${m.hardware}` : ""}${m.unavailable ? ` · ${m.unavailable}` : ""}`)}</small></span>
+      <span class="model-text"><strong>${escapeHtml(m.name)}</strong><small>${escapeHtml(`${m.backend} · ${m.quant ? `${m.quant} · ` : ""}${m.size}${m.hardware ? ` · ${m.hardware}` : ""}${m.unavailable ? ` · ${m.unavailable}` : ""}`)}</small></span>
+      ${m.unavailable ? "" : `<button class="fav-button" type="button" data-fav="${key}" aria-pressed="${key === state.favorite}" aria-label="${key === state.favorite ? `${escapeHtml(m.name)} is your default model` : `Make ${escapeHtml(m.name)} your default model`}" title="${key === state.favorite ? "Your default model" : "Make default"}">${svgIcon("i-star")}</button>`}
       <button class="model-state" type="button" ${m.unavailable ? `data-unavailable-model="${key}"` : "tabindex=-1"} data-state="${m.unavailable ? "unavailable" : (m.state || "").toLowerCase()}">${m.unavailable ? "Unavailable" : m.state}</button>
       <span class="radio-mark" aria-hidden="true">${svgIcon("i-check")}</span>
     </label>`).join("") + importButton;
@@ -152,14 +135,19 @@ document.addEventListener("click", (event) => {
    The bridge reads the phone's specs and rates each catalog model (ModelAdvisor.java). In a
    browser preview there is no bridge, so a sample phone and a simulated download stand in. */
 const PREVIEW_DEVICE = {
-  device: { name: "Sample phone", chip: "Snapdragon 8 Gen 2", cores: 8, android: "15", totalRamBytes: 7.4e9, availableRamBytes: 3.1e9, freeStorageBytes: 52e9, supported: true },
+  device: { name: "Sample phone", chip: "Snapdragon 8 Gen 2", cores: 8, android: "15", totalRamBytes: 7.4e9, availableRamBytes: 3.1e9, freeStorageBytes: 52e9, supported: true, accelerated: true },
   models: [
-    { id: "smollm2-135m-instruct-q8_0", name: "SmolLM2 135M", sizeBytes: 144811360, blurb: "Tiny and fast. Good for testing, weak answers.", fit: "fits", reason: "Uses about 427 MB of memory.", installed: false },
-    { id: "smollm2-360m-instruct-q4_k_m", name: "SmolLM2 360M", sizeBytes: 270590880, blurb: "Small and quick on older phones.", fit: "fits", reason: "Uses about 566 MB of memory.", installed: false },
-    { id: "qwen2.5-0.5b-instruct-q4_k_m", name: "Qwen2.5 0.5B", sizeBytes: 491400032, blurb: "Smallest model that handles Agent tools.", fit: "fits", reason: "Uses about 809 MB of memory.", installed: false },
-    { id: "llama-3.2-1b-instruct-q4_k_m", name: "Llama 3.2 1B", sizeBytes: 807694464, blurb: "Balanced quality and speed.", fit: "fits", reason: "Uses about 1.2 GB of memory.", installed: false },
-    { id: "qwen2.5-1.5b-instruct-q4_k_m", name: "Qwen2.5 1.5B", sizeBytes: 1117320736, blurb: "Better answers and tool use.", fit: "fits", reason: "Uses about 1.5 GB of memory.", installed: false },
-    { id: "llama-3.2-3b-instruct-q4_k_m", name: "Llama 3.2 3B", sizeBytes: 2019377696, blurb: "Best quality here. Needs a high-end phone.", fit: "best", reason: "Largest model that runs safely on this phone. Uses about 2.5 GB of memory.", installed: true },
+    { id: "smollm2-135m-instruct-q8_0", name: "SmolLM2 135M", quant: "Q8_0", sizeBytes: 144811360, blurb: "Tiny and fast. Good for testing, weak answers.", preferred: true, fit: "fits", reason: "Uses about 427 MB of memory.", installed: false },
+    { id: "smollm2-360m-instruct-q4_0", name: "SmolLM2 360M", quant: "Q4_0", sizeBytes: 229733280, blurb: "Small and quick on older phones.", preferred: true, fit: "fits", reason: "Uses about 521 MB of memory.", installed: false },
+    { id: "smollm2-360m-instruct-q4_k_m", name: "SmolLM2 360M", quant: "Q4_K_M", sizeBytes: 270590880, blurb: "Small and quick on older phones.", preferred: false, fit: "fits", reason: "Uses about 566 MB of memory.", installed: false },
+    { id: "qwen2.5-0.5b-instruct-q4_0", name: "Qwen2.5 0.5B", quant: "Q4_0", sizeBytes: 428730208, blurb: "Smallest and fastest model here.", preferred: true, fit: "fits", reason: "Uses about 740 MB of memory.", installed: false },
+    { id: "qwen2.5-0.5b-instruct-q4_k_m", name: "Qwen2.5 0.5B", quant: "Q4_K_M", sizeBytes: 491400032, blurb: "Smallest and fastest model here.", preferred: false, fit: "fits", reason: "Uses about 809 MB of memory.", installed: false },
+    { id: "llama-3.2-1b-instruct-q4_0", name: "Llama 3.2 1B", quant: "Q4_0", sizeBytes: 773025920, blurb: "Balanced quality and speed.", preferred: true, fit: "fits", reason: "Uses about 1.1 GB of memory.", installed: false },
+    { id: "llama-3.2-1b-instruct-q4_k_m", name: "Llama 3.2 1B", quant: "Q4_K_M", sizeBytes: 807694464, blurb: "Balanced quality and speed.", preferred: false, fit: "fits", reason: "Uses about 1.2 GB of memory.", installed: false },
+    { id: "qwen2.5-1.5b-instruct-q4_0", name: "Qwen2.5 1.5B", quant: "Q4_0", sizeBytes: 1066227232, blurb: "Better answers.", preferred: true, fit: "fits", reason: "Uses about 1.4 GB of memory.", installed: false },
+    { id: "qwen2.5-1.5b-instruct-q4_k_m", name: "Qwen2.5 1.5B", quant: "Q4_K_M", sizeBytes: 1117320736, blurb: "Better answers.", preferred: false, fit: "fits", reason: "Uses about 1.5 GB of memory.", installed: false },
+    { id: "llama-3.2-3b-instruct-q4_0", name: "Llama 3.2 3B", quant: "Q4_0", sizeBytes: 1921909280, blurb: "Strong quality for general chat and tool use.", preferred: true, fit: "best", reason: "Largest model that runs safely on this phone. Uses about 2.4 GB of memory.", installed: true },
+    { id: "llama-3.2-3b-instruct-q4_k_m", name: "Llama 3.2 3B", quant: "Q4_K_M", sizeBytes: 2019377696, blurb: "Strong quality for general chat and tool use.", preferred: false, fit: "fits", reason: "Uses about 2.5 GB of memory.", installed: false },
   ],
 };
 let device = null;
@@ -172,52 +160,171 @@ const bestModel = () => device?.models.find((m) => m.fit === "best") || null;
 function loadDevice() {
   device = live ? JSON.parse(bridge.deviceInfo()) : PREVIEW_DEVICE;
   device.models.forEach((m) => {
-    if (typeof m.openSource !== "boolean") m.openSource = !m.id.startsWith("llama-");
     if (m.downloading && !downloads[m.id]) downloads[m.id] = { received: 0, total: m.sizeBytes };
   });
   renderCatalog();
 }
 
-function renderCatalog() {
+/* Delete a model you no longer need: tap the bin, then Delete (resets after a few seconds). */
+let pendingModelDelete = null;
+document.addEventListener("click", (event) => {
+  const ask = event.target.closest("[data-delete-model]")?.dataset.deleteModel;
+  const confirm = event.target.closest("[data-confirm-delete-model]")?.dataset.confirmDeleteModel;
+  if (ask) {
+    pendingModelDelete = ask;
+    renderCatalog();
+    setTimeout(() => { if (pendingModelDelete === ask) { pendingModelDelete = null; renderCatalog(); } }, 4000);
+  }
+  if (confirm) {
+    pendingModelDelete = null;
+    if (live) { bridge.deleteModel(confirm); renderCatalog(); return; }
+    const m = device.models.find((x) => x.id === confirm);
+    m.installed = false;
+    device.device.freeStorageBytes += m.sizeBytes;
+    renderCatalog();
+    toast(`Deleted ${m.name}. Freed ${gb(m.sizeBytes)} of storage.`);
+  }
+});
+
+/* Settings → About your phone: processor, GPU, and NPU (if any). */
+function renderAbout() {
   if (!device) return;
   const d = device.device;
+  const accelerators = live ? JSON.parse(bridge.accelerators()) : ["GPU (Adreno 740)", "NPU (Hexagon, sample)"];
+  const rows = [
+    ["Device", d.name],
+    ["Processor", [d.chip, d.cores ? `${d.cores} cores` : ""].filter(Boolean).join(" · ")],
+    ["Architecture", d.abi],
+    ["GPU", accelerators.find((n) => n.startsWith("GPU"))?.replace(/^GPU\s*\((.*)\)$/, "$1") || "Not available"],
+    ["NPU", accelerators.find((n) => n.startsWith("NPU"))?.replace(/^NPU\s*\((.*)\)$/, "$1") || "Not available"],
+    ["Android", d.android],
+  ];
+  $("#about-phone").innerHTML = rows.filter(([, value]) => value).map(([label, value]) =>
+    `<div class="about-row"><span>${label}</span><strong>${escapeHtml(value)}</strong></div>`).join("");
+}
+
+/* End of the catalog: free everything at once. Tap Delete all, then Confirm (resets after a few seconds). */
+let pendingDeleteAll = false;
+function deleteAllRow() {
+  const catalogBytes = device.models.filter((m) => m.installed).reduce((n, m) => n + m.sizeBytes, 0);
+  if (!catalogBytes && !(live && Object.keys(MODELS).length)) return "";
+  return `
+    <div class="catalog-footer">
+      <div class="model-text">
+        <strong>Delete all models</strong>
+        <small>${catalogBytes ? `Frees at least ${gb(catalogBytes)}. ` : ""}Every downloaded and imported model is removed. You can download them again.</small>
+      </div>
+      <button class="pill-button danger" type="button" ${pendingDeleteAll ? "data-confirm-delete-all" : "data-delete-all"}>${svgIcon("i-trash")}${pendingDeleteAll ? "Confirm" : "Delete all"}</button>
+    </div>`;
+}
+document.addEventListener("click", (event) => {
+  if (event.target.closest("[data-delete-all]")) {
+    pendingDeleteAll = true;
+    renderCatalog();
+    setTimeout(() => { if (pendingDeleteAll) { pendingDeleteAll = false; renderCatalog(); } }, 4000);
+  }
+  if (event.target.closest("[data-confirm-delete-all]")) {
+    pendingDeleteAll = false;
+    if (live) { bridge.deleteAllModels(); renderCatalog(); return; }
+    const installed = device.models.filter((m) => m.installed);
+    const freed = installed.reduce((n, m) => n + m.sizeBytes, 0);
+    installed.forEach((m) => { m.installed = false; });
+    device.device.freeStorageBytes += freed;
+    renderCatalog();
+    toast(installed.length ? `Deleted ${installed.length} ${installed.length === 1 ? "model" : "models"}. Freed ${gb(freed)} of storage.` : "There are no models to delete.");
+  }
+});
+
+/* One row per model. The build suited to this phone is offered; the other format lives behind the model's i button. */
+let openCatalogInfo = null; // name of the model whose info panel is open
+const FIT_LABEL = { "too-large": "Too large", "no-storage": "No space", unsupported: "Unsupported" };
+const QUANT_NOTE = {
+  Q4_0: "runs on a GPU or NPU, and on the CPU too",
+  Q8_0: "near-full quality; runs on a GPU, an NPU, or the CPU",
+  Q4_K_M: "higher quality, but runs on the CPU only",
+};
+
+function catalogFamilies() {
+  const byName = new Map();
+  device.models.forEach((m) => { if (!byName.has(m.name)) byName.set(m.name, []); byName.get(m.name).push(m); });
+  return [...byName].map(([name, variants]) => {
+    const preferred = variants.find((v) => v.preferred !== false) || variants[0];
+    const primary = variants.find((v) => v.installed) || preferred; // an installed build always shows
+    return { name, variants, primary, others: variants.filter((v) => v !== primary) };
+  });
+}
+
+/** The other format of a model, inside its info panel: a Download or Delete link. */
+function otherBuild(o, busy) {
+  let action;
+  if (downloads[o.id]) action = `<span class="muted">Downloading…</span>`;
+  else if (o.installed) action = pendingModelDelete === o.id
+    ? `<button class="text-button danger-text" type="button" data-confirm-delete-model="${o.id}">Confirm delete</button>`
+    : `<button class="text-button" type="button" data-delete-model="${o.id}">Delete</button>`;
+  else if (o.fit === "best" || o.fit === "fits") action = `<button class="text-button" type="button" data-download="${o.id}" ${busy ? "disabled" : ""}>Download</button>`;
+  else action = `<span class="muted">${FIT_LABEL[o.fit] || "Unavailable"}</span>`;
+  return `<p class="catalog-other"><span><b>Other format: ${o.quant}</b> · ${gb(o.sizeBytes)} · ${QUANT_NOTE[o.quant] || ""}.</span>${action}</p>`;
+}
+
+document.addEventListener("click", (event) => {
+  const name = event.target.closest("[data-catalog-info]")?.dataset.catalogInfo;
+  if (name === undefined) return;
+  openCatalogInfo = openCatalogInfo === name ? null : name;
+  renderCatalog();
+});
+
+function renderCatalog() {
+  if (!device) return;
+  renderAbout();
+  const d = device.device;
   $("#device-summary").innerHTML = `
-    <strong>${escapeHtml(d.name)}</strong>
-    <small>${escapeHtml([d.chip, `${d.cores} cores`, `Android ${d.android}`].filter(Boolean).join(" · "))}</small>
     <div class="spec-row">
       <span><b>${gb(d.totalRamBytes)}</b>RAM</span>
       <span><b>${gb(d.availableRamBytes)}</b>Free RAM</span>
       <span><b>${gb(d.freeStorageBytes)}</b>Free storage</span>
     </div>`;
   const busy = Object.keys(downloads).length > 0;
-  const ordered = device.models
-    .filter((m) => !state.privateMode || m.openSource === true)
-    .sort((a, b) => (b.fit === "best") - (a.fit === "best")); // best first, then by size
-  $("#catalog").innerHTML = ordered.map((m) => {
-    const dl = downloads[m.id];
-    const ok = m.fit === "best" || m.fit === "fits";
-    let action;
-    if (m.installed) action = `<span class="model-state" data-state="loaded">Installed</span>`;
-    else if (dl) action = `<button class="icon-button cancel" type="button" data-cancel-download aria-label="Cancel download">${svgIcon("i-close")}</button>`;
-    else if (ok) action = `<button class="pill-button" type="button" data-download="${m.id}" ${busy ? "disabled" : ""}>${svgIcon("i-download")}Get</button>`;
-    else action = `<button class="model-state unavailable-model" type="button" data-catalog-unavailable="${m.id}">${m.fit === "no-storage" ? "No space" : m.fit === "unsupported" ? "Unsupported" : "Too large"}</button>`;
-    const pct = dl ? Math.floor((dl.received / dl.total) * 100) : 0;
-    const badge = m.fit === "best" ? '<span class="best-badge">Best fit</span>'
-      : m.fit === "fits" ? '<span class="fit-badge">Fits now</span>' : "";
-    return `
-      <div class="catalog-row" data-fit="${m.fit}">
-        <div class="model-text">
-          <strong>${escapeHtml(m.name)}${badge}</strong>
-          <small>${escapeHtml(dl ? `${gb(dl.received)} of ${gb(dl.total)} · ${pct}%`
-            : m.fit === "too-large" ? `${gb(m.sizeBytes)} · Needs more memory · ${m.reason}`
-            : m.fit === "no-storage" ? `${gb(m.sizeBytes)} · Not enough storage · ${m.reason}`
-            : m.fit === "unsupported" ? `${gb(m.sizeBytes)} · Unsupported device · ${m.reason}`
-            : `${gb(m.sizeBytes)} · ${m.blurb}`)}</small>
-          ${dl ? `<div class="meter"><span style="width:${pct}%"></span></div>` : ""}
-        </div>
-        ${action}
+  const rows = catalogFamilies()
+    .sort((x, y) => (y.primary.fit === "best") - (x.primary.fit === "best")) // best first, then smallest first
+    .map((f) => {
+      const m = f.primary;
+      const active = f.variants.find((v) => downloads[v.id]);
+      const dl = active && downloads[active.id];
+      const open = openCatalogInfo === f.name;
+      const pct = dl ? Math.floor((dl.received / dl.total) * 100) : 0;
+      const size = `${gb(m.sizeBytes)}${m.quant ? ` · ${m.quant}` : ""}`;
+      let action;
+      if (dl) action = `<button class="icon-button cancel" type="button" data-cancel-download aria-label="Cancel download">${svgIcon("i-close")}</button>`;
+      else if (m.installed) action = pendingModelDelete === m.id
+        ? `<button class="pill-button danger" type="button" data-confirm-delete-model="${m.id}">Delete</button>`
+        : `<span class="model-state" data-state="loaded">Installed</span><button class="icon-button small" type="button" data-delete-model="${m.id}" aria-label="Delete ${escapeHtml(m.name)} from this phone">${svgIcon("i-trash")}</button>`;
+      else if (m.fit === "best" || m.fit === "fits") action = `<button class="pill-button" type="button" data-download="${m.id}" ${busy ? "disabled" : ""}>${svgIcon("i-download")}Get</button>`;
+      else action = `<button class="model-state unavailable-model" type="button" data-catalog-unavailable="${m.id}">${FIT_LABEL[m.fit] || "Too large"}</button>`;
+      const badge = m.fit === "best" ? '<span class="best-badge">Best fit</span>'
+        : m.fit === "fits" ? '<span class="fit-badge">Fits now</span>' : "";
+      const detail = dl ? `Downloading ${active.quant || "model"} · ${gb(dl.received)} of ${gb(dl.total)} · ${pct}%`
+        : m.fit === "too-large" ? `${size} · Needs more memory · ${m.reason}`
+        : m.fit === "no-storage" ? `${size} · Not enough storage · ${m.reason}`
+        : m.fit === "unsupported" ? `${size} · Unsupported device · ${m.reason}`
+        : `${size} · ${m.blurb}`;
+      const info = open ? `
+        <div class="catalog-info">
+          <p><b>${m.quant}</b> · ${QUANT_NOTE[m.quant] || "runs on this phone"}.${m.preferred !== false && f.others.length ? " This is the build chosen for your phone." : ""}</p>
+          ${f.others.map((o) => otherBuild(o, busy)).join("")}
+        </div>` : "";
+      return `
+      <div class="catalog-item">
+        <div class="catalog-row" data-fit="${m.fit}">
+          <div class="model-text">
+            <strong>${escapeHtml(m.name)}${badge}${f.others.length ? `<button class="info-button" type="button" data-catalog-info="${escapeHtml(f.name)}" aria-expanded="${open}" aria-label="About ${escapeHtml(m.name)}: formats">i</button>` : ""}</strong>
+            <small>${escapeHtml(detail)}</small>
+            ${dl ? `<div class="meter"><span style="width:${pct}%"></span></div>` : ""}
+          </div>
+          ${action}
+        </div>${info}
       </div>`;
-  }).join("");
+    }).join("");
+  $("#catalog").innerHTML = rows + deleteAllRow();
   $("#catalog-group").hidden = state.execution === "remote";
 }
 
@@ -227,7 +334,7 @@ function startDownload(id) {
   if (!m) return;
   downloads[id] = { received: 0, total: m.sizeBytes };
   renderCatalog();
-  renderMode();
+  renderEmptyState();
   if (live) bridge.downloadModel(id);
   else previewDownload(m);
 }
@@ -242,9 +349,19 @@ function previewDownload(m) {
   }, 250);
 }
 
+let downloadFrame = 0;
 function onDownload(e) {
   if (e.state === "running") {
     downloads[e.id] = { received: e.received, total: e.total };
+    if (!downloadFrame) { // several events can arrive between frames: redraw once
+      downloadFrame = requestAnimationFrame(() => {
+        downloadFrame = 0;
+        renderCatalog();
+        renderEmptyState();
+        renderKnowledge();
+      });
+    }
+    return;
   } else {
     delete downloads[e.id];
     clearInterval(previewTimer);
@@ -266,7 +383,7 @@ function onDownload(e) {
   }
   if (e.state !== "running" && live) loadDevice();
   else renderCatalog();
-  renderMode();
+  renderEmptyState();
   if (live && e.state !== "running") loadKnowledge();
   else renderKnowledge();
 }
@@ -285,19 +402,32 @@ document.addEventListener("click", (event) => {
   }
 });
 
-/* ---------- Views: Chat and Sources ---------- */
+/* ---------- Appearance: follow the system, or pick light or dark (kept on this phone) ---------- */
+const THEME_KEY = "t2a.theme";
+function applyTheme(choice) {
+  if (choice === "light" || choice === "dark") document.documentElement.dataset.theme = choice;
+  else delete document.documentElement.dataset.theme;
+  $$('input[name="theme"]').forEach((r) => { r.checked = r.value === (choice || "system"); });
+}
+$$('input[name="theme"]').forEach((r) => r.addEventListener("change", () => {
+  const choice = $('input[name="theme"]:checked').value;
+  try { if (choice === "system") localStorage.removeItem(THEME_KEY); else localStorage.setItem(THEME_KEY, choice); } catch { /* private mode: applies for this session only */ }
+  applyTheme(choice === "system" ? null : choice);
+}));
+applyTheme(document.documentElement.dataset.theme || null);
+
+/* ---------- Views: Chat and Local intelligence ---------- */
 function showView(view) {
   state.view = view;
   $$(".view-tabs [role=tab]").forEach((tab) => tab.setAttribute("aria-selected", String(tab.dataset.view === view)));
   $("#chat-view").hidden = view !== "chat";
-  $("#sources-view").hidden = view !== "sources";
-  $("#connections-view").hidden = view !== "connections";
-  if (view === "sources") loadKnowledge();
-  if (view === "connections") loadConnections();
+  $("#intelligence-view").hidden = view !== "intelligence";
+  if (view === "intelligence") { loadKnowledge(); loadConnections(); }
+  syncHome();
 }
 $$(".view-tabs [role=tab]").forEach((tab) => tab.addEventListener("click", () => showView(tab.dataset.view)));
 
-/* ---------- Settings: answer style, system prompt, privacy guard, chunking ---------- */
+/* ---------- Settings: answer style, system prompt, chunking ---------- */
 const DEFAULT_PROMPT = "You are a helpful assistant running privately on the user's phone. It is now {{today}}. Answer accurately and get to the point. Format replies in Markdown when it helps: short paragraphs, bullet or numbered lists for steps and options, **bold** for key facts, a table for comparisons, and fenced code blocks for code. Skip headings in short answers. If you are not sure, say so.";
 const PROMPT_PRESETS = {
   balanced: DEFAULT_PROMPT,
@@ -317,11 +447,9 @@ let settings = null;
 
 function loadSettings() {
   settings = live ? JSON.parse(bridge.settings())
-    : settings || { prompt: DEFAULT_PROMPT, defaultPrompt: DEFAULT_PROMPT, customPrompt: false, promptVersion: 5, redact: true, remoteContext: false, chunking: "auto", neighbors: false };
+    : settings || { prompt: DEFAULT_PROMPT, defaultPrompt: DEFAULT_PROMPT, customPrompt: false, promptVersion: 5, chunking: "auto", neighbors: false };
   $("#system-prompt").value = settings.prompt;
   markPreset();
-  $("#guard-redact").checked = settings.redact;
-  $("#guard-remote").checked = settings.remoteContext;
   $("#prompt-hint").textContent = `${settings.customPrompt ? `Your prompt (v${settings.promptVersion})` : "Built-in prompt"}. Use {{today}} for the current date and time. Changes apply from your next message.`;
 }
 
@@ -358,12 +486,6 @@ $("#temperature").addEventListener("input", () => {
   const t = Number($("#temperature").value);
   $$('input[name="answer-style"]').forEach((r) => { r.checked = Math.abs(Number(r.value) - t) < 0.05; });
 });
-["#guard-redact", "#guard-remote"].forEach((id) => $(id).addEventListener("change", () => {
-  settings.redact = $("#guard-redact").checked;
-  settings.remoteContext = $("#guard-remote").checked;
-  bridge?.setPrivacy(settings.redact, settings.remoteContext);
-  if (!settings.redact) toast("Sensitive values will now reach the model. Turn the guard back on when you are done.");
-}));
 
 function renderChunking(k) {
   const current = k.chunking || "auto";
@@ -456,26 +578,16 @@ function renderConnections() {
     google: `
       <div class="list-row conn-note">
         <span class="row-icon">${svgIcon("i-file")}</span>
-        <span class="model-text"><strong>Google Drive</strong><small>Sources → Files or Folder, then choose Drive in the picker.</small></span>
-        <button class="pill-button" type="button" data-goto-view="sources">Open</button>
+        <span class="model-text"><strong>Google Drive</strong><small>Local intelligence → Files or Folder, then choose Drive in the picker.</small></span>
       </div>
       <div class="list-row conn-note">
         <span class="row-icon">${svgIcon("i-message")}</span>
         <span class="model-text"><strong>Gmail</strong><small>New mail arrives through App notifications; share a whole email with Share → Tune2AI Studio.</small></span>
       </div>`,
-    apps: `
-      <div class="list-row conn-note">
-        <span class="row-icon">${svgIcon("i-share")}</span>
-        <span class="model-text"><strong>Anything else</strong><small>In any app, tap Share → Tune2AI Studio to add a page, note, or file.</small></span>
-      </div>`,
   };
   $("#connections-groups").innerHTML = CONNECTION_GROUPS.map((g) => `
     <h3 class="label">${g.title}</h3>
     <div class="card list">${connections.connections.filter((c) => c.group === g.id).map(connectionRow).join("")}${extra[g.id] || ""}</div>`).join("");
-  const n = connections.connections.filter((c) => c.available !== false && c.enabled && c.granted).length;
-  const count = $("#connections-count");
-  count.hidden = !n;
-  count.textContent = n;
 }
 
 /* Preview only: pretend to grant access and sync. */
@@ -545,12 +657,32 @@ const ago = (ms) => {
 };
 const KIND_ICON = { file: "i-file", note: "i-note", shared: "i-share" };
 
+/* Chip in the chat composer: turns Local intelligence on or off for the next question. */
+function renderLocalChip() {
+  const on = !!knowledge?.enabled;
+  const chip = $("#li-chip");
+  chip.setAttribute("aria-pressed", String(on));
+  chip.title = on ? "On: answers use your documents and phone data" : "Off: answers come from the model alone";
+}
+$("#li-chip").addEventListener("click", () => {
+  if (!knowledge) return;
+  knowledge.enabled = !knowledge.enabled;
+  if (live) bridge.setKnowledgeEnabled(knowledge.enabled);
+  renderKnowledge();
+  renderRuntime();
+  toast(knowledge.enabled ? "Local intelligence is on." : "Local intelligence is off.");
+});
+$("#li-info-open").addEventListener("click", () => $("#li-info-dialog").showModal());
+$("#tokens-info-open").addEventListener("click", () => $("#tokens-info-dialog").showModal());
+document.addEventListener("click", (event) => { // the heading is redrawn with the list, so listen on the document
+  if (event.target.closest("[data-embed-info]")) $("#embed-info-dialog").showModal();
+});
+
 function renderKnowledge() {
   if (!knowledge) return;
+  renderLocalChip();
   const k = knowledge;
   const chunks = k.sources.reduce((n, src) => n + src.chunks, 0);
-  $("#sources-switch").checked = k.enabled;
-  $("#tuning").hidden = !k.enabled;
   $("#passages").value = k.passagesPerAnswer ?? 3;
   $("#passages").dispatchEvent(new Event("input"));
   const floor = k.minSimilarity ?? 0.55;
@@ -561,9 +693,6 @@ function renderKnowledge() {
   $("#sources-summary").textContent = k.sources.length
     ? `${k.sources.length} document${k.sources.length === 1 ? "" : "s"} · ${chunks} passages · ${k.embeddingModel ? "search by meaning" : "keyword search"}`
     : "Connect a folder, files, or a note below.";
-  const count = $("#sources-count");
-  count.hidden = !k.sources.length;
-  count.textContent = k.sources.length;
 
   const ix = k.indexing;
   $("#sources-progress").innerHTML = ix ? `
@@ -577,7 +706,7 @@ function renderKnowledge() {
   const active = embedders.find((x) => x.active);
   const busy = Object.keys(downloads).length > 0 || !!k.indexing;
   $("#sources-embedder").innerHTML = `
-    <h3 class="label">Search by meaning</h3>
+    <h3 class="label label-with-info">Embedding models<button class="info-button" type="button" data-embed-info aria-label="What is an embedding model?">i</button></h3>
     <div class="card list embedders">
       <p class="embedders-note">${active
         ? `Using <b>${escapeHtml(active.name)}</b>. Switching re-embeds your documents.`
@@ -702,13 +831,6 @@ bindRange($("#passages"), $("#passages-value"), (n) => String(n));
 $("#passages").addEventListener("change", saveTuning);
 $$('input[name="strictness"]').forEach((r) => r.addEventListener("change", saveTuning));
 
-$("#sources-switch").addEventListener("change", (event) => {
-  knowledge.enabled = event.target.checked;
-  bridge?.setKnowledgeEnabled(event.target.checked);
-  renderKnowledge();
-  renderRuntime();
-});
-
 $("#search-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const q = $("#search-input").value.trim();
@@ -727,20 +849,19 @@ function loadLiveModels() {
   state.remoteModel = all.find((m) => m.format === "remote") || null;
   loadDevice(); // get a fresh available-RAM snapshot before enabling installed models
   const fitsNow = new Map(device?.models.map((m) => [m.id, m]) || []);
-  const list = all.filter((m) => m.format !== "remote" && (m.tasks || ["CHAT"]).includes("CHAT")
-    && (!state.privateMode || m.openSource === true));
+  const list = all.filter((m) => m.format !== "remote" && (m.tasks || ["CHAT"]).includes("CHAT"));
   MODELS = Object.fromEntries(list.map((m) => {
     const assessment = fitsNow.get(m.id);
     const stateUnavailable = m.state === "Unavailable" || m.state === "Failed" ? m.reason : null;
     const memoryUnavailable = assessment && !["best", "fits"].includes(assessment.fit) ? assessment.reason : null;
     return [m.id, {
       name: m.name,
+      quant: m.quant || "",
       short: m.name.length > 18 ? `${m.name.slice(0, 17)}…` : m.name,
       backend: "llama.cpp",
       mono: "GG",
       size: formatBytes(m.sizeBytes),
         state: m.state === "Unloaded" ? "Ready" : m.state,
-      openSource: m.openSource === true,
       hardwareNote: m.hardwareNote || null,
       hardware: m.hardware || null, // set once the model is loaded: "CPU", "GPU (…)" or "NPU (…)"
       unavailable: stateUnavailable || memoryUnavailable,
@@ -748,10 +869,10 @@ function loadLiveModels() {
     }];
   }));
   const usable = Object.keys(MODELS).filter((k) => !MODELS[k].unavailable);
-  if (!usable.includes(state.model)) state.model = usable[0] || null;
+  if (!usable.includes(state.model)) state.model = usable.includes(state.favorite) ? state.favorite : usable[0] || null;
   renderModels();
   renderRuntime();
-  renderMode();
+  renderEmptyState();
   if (!state.hasRun) renderTimeline(routeSteps()); // never overwrite a finished run's trace
 }
 
@@ -759,14 +880,13 @@ function contextItems() {
   return [
     { label: `Prompt v${settings?.promptVersion ?? 5}`, detail: `Helpful assistant v${settings?.promptVersion ?? 5}${settings?.customPrompt ? " (your prompt)" : ""}` },
     live && { label: "History", detail: "Conversation history (trimmed to fit)" },
-    !live && state.memory && { label: "Memory", detail: "Session memory · 2 items" },
     knowledge?.enabled && knowledge.sources.length && { label: "Sources", detail: `Your sources · best ${knowledge.embeddingModel ? "matches" : "keyword matches"}, up to 3` },
   ].filter(Boolean);
 }
 
 function loadPrivateMode() {
   state.privateMode = live ? Boolean(JSON.parse(bridge.settings()).privateMode) : state.privateMode;
-  $("#private-mode").checked = state.privateMode;
+  renderPrivateMode();
   const remote = live ? JSON.parse(bridge.remoteStatus()) : null;
   if (remote?.provider) $("#remote-provider").value = remote.provider;
   if (remote?.baseUrl) $("#remote-url").value = remote.baseUrl;
@@ -779,16 +899,27 @@ function loadPrivateMode() {
   if (live) loadLiveModels();
 }
 
-$("#private-mode").addEventListener("change", () => {
-  state.privateMode = $("#private-mode").checked;
+/* ---------- Private mode: only models on this phone answer; cloud models are off ---------- */
+function renderPrivateMode() {
+  const on = state.privateMode;
+  const chip = $("#pm-chip");
+  chip.setAttribute("aria-pressed", String(on));
+  chip.title = on ? "On: only models on this phone are used" : "Off: cloud models can be used";
+  const remote = $('input[name="execution"][value="remote"]');
+  remote.disabled = on;
+  remote.closest("label").title = on ? "Private mode is on: cloud models are off" : "";
+}
+$("#pm-chip").addEventListener("click", () => {
+  state.privateMode = !state.privateMode;
   if (live) bridge.setPrivateMode(state.privateMode);
-  if (live) loadLiveModels();
-  else if (!state.privateMode) MODELS = { ...MODELS, llama: { ...MODELS.llama, openSource: false }, onnx: { ...MODELS.onnx, openSource: false } };
-  if (live || device) loadDevice();
-  renderModels();
-  renderCatalog();
+  if (state.privateMode && state.execution === "remote") {
+    const local = $('input[name="execution"][value="local"]');
+    local.checked = true;
+    local.dispatchEvent(new Event("change"));
+  }
+  renderPrivateMode();
   renderRuntime();
-  toast(state.privateMode ? "Private mode is on. Non-open-source local models are disabled." : "Private mode is off.");
+  toast(state.privateMode ? "Private mode is on. Only models on this phone are used." : "Private mode is off.");
 });
 
 const PROVIDERS = {
@@ -827,10 +958,8 @@ $("#remote-save").addEventListener("click", () => {
 function describeSource(source) {
   const omitted = source.startsWith("omitted ");
   const [kind, value = ""] = source.replace(/^omitted /, "").split(/:(.*)/s);
-  if (omitted && kind === "guard") return `Privacy guard · ${value}`;
   if (omitted) return `Trimmed · ${value}`;
   if (kind === "prompt") return `Prompt ${value.replace("@", " v")}`;
-  if (kind === "guard") return `Privacy guard · ${value}`;
   if (kind === "rag") return `Source · ${value.replace(/#([\d-]+)$/, ", passage $1")}`;
   return `${kind[0].toUpperCase()}${kind.slice(1)} · ${value}`;
 }
@@ -912,7 +1041,6 @@ $("#model-list").addEventListener("change", (event) => {
   state.model = event.target.value;
   renderRuntime();
 });
-$("#memory-switch").addEventListener("change", (event) => { state.memory = event.target.checked; renderRuntime(); });
 
 function bindRange(input, output, format) {
   const update = () => {
@@ -926,38 +1054,45 @@ function bindRange(input, output, format) {
 bindRange($("#temperature"), $("#temperature-value"), (n) => n.toFixed(1));
 bindRange($("#max-tokens"), $("#token-value"), (n) => n.toLocaleString("en-US"));
 
-/* ---------- Modes and empty state ---------- */
-function renderMode() {
-  const mode = MODES[state.mode];
-  $$('.tabs [role="tab"]').forEach((tab) => tab.setAttribute("aria-selected", String(tab.dataset.mode === state.mode)));
-  const needsModel = live && state.mode !== "Workflow" && state.execution === "local" && Object.keys(MODELS).length === 0;
+/* ---------- Empty state and suggestions ---------- */
+let suggestionsKey = null; // what the suggestion area shows: "idle", "download", or "progress"
+function renderEmptyState() {
+  const intro = CHAT_COPY;
+  const needsModel = live && state.execution === "local" && Object.keys(MODELS).length === 0;
   const best = bestModel();
   const dlId = Object.keys(downloads)[0];
   const dl = dlId && downloads[dlId];
-  $("#empty-title").textContent = needsModel ? (dl ? "Downloading your model…" : "Add a model to start.") : mode.title;
+  $("#empty-title").textContent = needsModel ? (dl ? "Downloading your model…" : "Add a model to start.") : intro.title;
   $("#empty-copy").textContent = needsModel
     ? dl ? `${gb(dl.received)} of ${gb(dl.total)}. Keep Studio open; the model is ready to chat when this finishes.`
       : best ? `${device.device.name} can safely run ${best.name}. It downloads once (${gb(best.sizeBytes)}) and then runs fully on-device.`
-        : "This phone has no room for the downloadable models. Import a small GGUF model instead."
-    : live && state.mode === "Workflow" ? `${mode.copy} Workflow runs are simulated until the Workflow API ships.` : mode.copy;
-  els.prompt.placeholder = mode.placeholder;
-  $("#suggestions").innerHTML = needsModel
+        : "This phone has no room for the downloadable models. Import a small model (.gguf) instead."
+    : intro.copy;
+  els.prompt.placeholder = intro.placeholder;
+  const list = $("#suggestions");
+  const key = needsModel ? (dl ? "progress" : "download") : "idle";
+  if (key === "progress" && suggestionsKey === "progress") {
+    // A progress tick: update the numbers where they are. Rebuilding the row on every tick made the screen flash.
+    const pct = (dl.received / dl.total) * 100;
+    $(".progress-row > span", list).textContent = `${Math.floor(pct)}%`;
+    $(".progress-row .meter span", list).style.width = `${pct}%`;
+    return;
+  }
+  const entering = key === "idle" && suggestionsKey !== "idle";
+  suggestionsKey = key;
+  list.innerHTML = needsModel
     ? [
       dl ? `<div class="suggestion progress-row"><span>${Math.floor((dl.received / dl.total) * 100)}%</span><div class="meter"><span style="width:${(dl.received / dl.total) * 100}%"></span></div><button class="icon-button cancel" type="button" data-cancel-download aria-label="Cancel download">${svgIcon("i-close")}</button></div>`
         : best ? `<button class="suggestion is-primary" type="button" data-download="${best.id}"><span>Download ${escapeHtml(best.name)} · ${gb(best.sizeBytes)}</span>${svgIcon("i-download")}</button>` : "",
-      `<button class="suggestion" type="button" data-open="setup"><span>See all models for this phone</span>${svgIcon("i-arrow-ne")}</button>`,
-      `<button class="suggestion" type="button" data-import><span>Import a .gguf file</span>${svgIcon("i-plus")}</button>`,
+      `<button class="suggestion" type="button" data-open="models"><span>See all models for this phone</span>${svgIcon("i-arrow-ne")}</button>`,
+      `<button class="suggestion" type="button" data-import><span>Import a model</span>${svgIcon("i-plus")}</button>`,
     ].join("")
-    : mode.suggestions.map((s) => `<button class="suggestion" type="button"><span>${s}</span>${svgIcon("i-arrow-ne")}</button>`).join("");
+    : intro.suggestions.map((s) => `<button class="suggestion" type="button"><span>${s}</span></button>`).join("");
+  if (entering) { // fade the suggestions in once, when they first appear
+    list.classList.add("is-entering");
+    setTimeout(() => list.classList.remove("is-entering"), 900);
+  }
 }
-document.addEventListener("click", (event) => {
-  const link = event.target.closest("[data-goto]");
-  if (link) $(`[role="tab"][data-mode="${link.dataset.goto}"]`).click();
-});
-$$('.tabs [role="tab"]').forEach((tab) => tab.addEventListener("click", () => {
-  state.mode = tab.dataset.mode;
-  renderMode();
-}));
 $("#suggestions").addEventListener("click", (event) => {
   const suggestion = event.target.closest(".suggestion");
   if (!suggestion || suggestion.matches("[data-import], [data-download], [data-open], .progress-row")) return;
@@ -972,7 +1107,7 @@ function routeSteps() {
   const remote = state.execution === "remote";
   const context = contextItems().map((i) => i.label).join(" + ");
   return [
-    { name: `${state.mode} API`, detail: "Request received" },
+    { name: "Chat API", detail: "Request received" },
     { name: "Request Controller", detail: `Validated · deadline ${live ? 120 : 30} s` },
     { name: "Model & Task Router", detail: remote ? `Remote API · ${model.short}` : `${model.backend} · ${model.short}` },
     { name: "Context Manager", detail: context },
@@ -1013,7 +1148,6 @@ function setMetrics(first = "—", tps = "—", tokens = "—", total = "—", h
    T2AI-050 replaces simulate() with the native bridge; everything below it stays. */
 function simulate(request, emit) {
   const contextSources = request.sources || null;
-  const toolSteps = request.tools || [];
   const timers = [];
   const at = (ms, fn) => timers.push(setTimeout(fn, ms));
   const stepMs = [2, 4, 3, 7];
@@ -1025,12 +1159,6 @@ function simulate(request, emit) {
   const firstToken = (request.remote ? 900 : 560) + Math.floor(Math.random() * 280);
   const tps = Math.round((request.remote ? REMOTE_TPS : request.tps) * (0.92 + Math.random() * 0.12));
   const pieces = request.text.split(/(\s+)/);
-  toolSteps.forEach((tool, i) => {
-    at(t, () => emit({ type: "tool-call", callId: `call_${i + 1}`, name: tool.name, arguments: JSON.stringify(tool.args) }));
-    t += 450;
-    at(t, () => emit({ type: "tool-result", callId: `call_${i + 1}`, name: tool.name, result: JSON.stringify(tool.result), isError: false }));
-    t += 200;
-  });
   at(t, () => emit({ type: "first-token", ms: firstToken }));
   pieces.forEach((piece, i) => at(t + i * 22, () => emit({ type: "delta", text: piece })));
   const tokens = Math.round(pieces.length * 0.7);
@@ -1057,10 +1185,6 @@ function liveSource(prompt, emit) {
       last = now;
       return;
     }
-    if (e.type === "tool-call" || e.type === "tool-result") {
-      emit(e);
-      return;
-    }
     if (e.type === "delta") {
       if (first === null) {
         first = Math.round(performance.now() - start);
@@ -1081,7 +1205,6 @@ function liveSource(prompt, emit) {
   bridge.send(JSON.stringify({
     id,
     prompt,
-    mode: state.mode,
     session: state.chat?.id ?? null,
     model: state.execution === "remote" ? state.remoteModel?.id ?? null : state.model || null,
     backend: state.execution === "remote" ? "remote" : null,
@@ -1100,8 +1223,8 @@ window.tune2ai = {
   onNotice: (text) => toast(text),
   onDownload: (e) => onDownload(e),
   onKnowledgeChanged: () => loadKnowledge(),
-  onConnectionsChanged: () => { if (state.view === "connections" || connections) loadConnections(); },
-  onOpenSources: () => showView("sources"),
+  onConnectionsChanged: () => { if (state.view === "intelligence" || connections) loadConnections(); },
+  onOpenSources: () => showView("intelligence"),
 };
 
 /* ---------- Conversation ---------- */
@@ -1130,7 +1253,6 @@ function addAssistantMessage(simulated) {
     <div class="msg-head">
       <span class="dot" aria-hidden="true"></span><strong></strong><span>${state.execution === "remote" ? "Remote" : "On-device"}</span>${simulated && live ? '<span class="chip">Simulated</span>' : ""}
     </div>
-    <div class="tools"></div>
     <div class="answer is-streaming"><span class="thinking">Thinking</span></div>
     <div class="answer-sources" hidden></div>
     <div class="passage" hidden></div>
@@ -1221,86 +1343,25 @@ document.addEventListener("click", (event) => {
   if (retry && !state.run) run(retry.closest(".msg")._prompt);
 });
 
-/* Agent tools (AgentTools.java). Actions only prepare; the button below the reply opens the system
-   app filled in, and the user confirms there. */
-const TOOL_VERB = {
-  search_sources: "Searched your sources", read_messages: "Read your messages", calendar_events: "Checked your calendar",
-  find_contact: "Looked up a contact", recent_calls: "Checked recent calls", read_notifications: "Read notifications",
-  save_note: "Saved a note", send_sms: "Prepared a text", add_calendar_event: "Prepared an event", set_alarm: "Prepared an alarm",
-  call: "Prepared a call", share: "Prepared text to share", current_time: "Checked the time", device_status: "Checked the device",
-};
-const TOOL_ICON = {
-  search_sources: "i-search", read_messages: "i-message", calendar_events: "i-calendar", find_contact: "i-person",
-  recent_calls: "i-phone", read_notifications: "i-bell", save_note: "i-note", send_sms: "i-message",
-  add_calendar_event: "i-calendar", set_alarm: "i-bell", call: "i-phone", share: "i-share",
-};
-const ACTIONS = {
-  send_sms: { label: "Review in Messages", icon: "i-message", describe: (a) => `To ${a.to}: “${a.text}”` },
-  add_calendar_event: { label: "Add to Calendar", icon: "i-calendar", describe: (a) => `${a.title} · ${a.start}${a.end ? `–${a.end.slice(-5)}` : ""}${a.location ? ` · ${a.location}` : ""}` },
-  set_alarm: { label: "Set alarm", icon: "i-bell", describe: (a) => `${a.time}${a.label ? ` · ${a.label}` : ""}` },
-  call: { label: "Call", icon: "i-phone", describe: (a) => `Call ${a.to}` },
-  share: { label: "Share", icon: "i-share", describe: (a) => (a.text.length > 90 ? `${a.text.slice(0, 89)}…` : a.text) },
-};
-
-function addActionButton(msg, card, name, argsJson) {
-  let args = {};
-  try { args = JSON.parse(argsJson); } catch { return; }
-  const a = ACTIONS[name];
-  const box = document.createElement("div");
-  box.className = "action-card";
-  box.innerHTML = `
-    <span class="row-icon">${svgIcon(a.icon)}</span>
-    <span class="model-text"><strong></strong><small></small></span>
-    <button class="pill-button" type="button" data-action="${name}">${a.label}</button>`;
-  $("strong", box).textContent = TOOL_VERB[name];
-  $("small", box).textContent = a.describe(args);
-  box.querySelector("button").dataset.args = JSON.stringify(args);
-  card.after(box);
-}
-
-document.addEventListener("click", (event) => {
-  const btn = event.target.closest("[data-action]");
-  if (!btn) return;
-  if (live) bridge.performAction(btn.dataset.action, btn.dataset.args);
-  else toast(`On the phone this opens ${{ send_sms: "Messages", add_calendar_event: "Calendar", set_alarm: "Clock", call: "the dialer", share: "the share sheet" }[btn.dataset.action]}, filled in, for you to confirm.`);
-});
-
-/* Tool activity in an agent reply: one expandable card per call, with arguments and result. */
-const prettyJson = (json) => {
-  try { return JSON.stringify(JSON.parse(json), null, 2); } catch { return json; }
-};
-
-function addToolCard(msg, e) {
-  const card = document.createElement("details");
-  card.className = "tool-card";
-  card.dataset.call = e.callId;
-  card.dataset.state = "running";
-  card.innerHTML = `<summary>${svgIcon(TOOL_ICON[e.name] || "i-tool")}<span>${TOOL_VERB[e.name] || "Called"} <strong></strong></span><span class="tool-state">Running…</span></summary><pre></pre>`;
-  $("strong", card).textContent = TOOL_VERB[e.name] ? "" : e.name;
-  $("pre", card).textContent = prettyJson(e.arguments);
-  $(".tools", msg).append(card);
-  (msg._tools ||= []).push({ callId: e.callId, name: e.name, arguments: e.arguments, result: null, isError: false });
-}
-
-function finishToolCard(msg, e) {
-  const card = $(`[data-call="${e.callId}"]`, msg);
-  if (!card) return;
-  card.dataset.state = e.isError ? "error" : "done";
-  $(".tool-state", card).textContent = e.isError ? "Error" : "Done";
-  const result = document.createElement("pre");
-  result.textContent = prettyJson(e.result);
-  card.append(result);
-  const saved = (msg._tools || []).find((t) => t.callId === e.callId);
-  if (saved) Object.assign(saved, { result: e.result, isError: e.isError });
-  if (!e.isError && ACTIONS[e.name]) addActionButton(msg, card, e.name, e.arguments ?? saved?.arguments ?? "{}");
+/* Stats under each reply: time to first token, total time, speed, length, and the hardware it ran on. Tap for the full run details. */
+function statsBar(s) {
+  const items = [
+    s.firstMs != null && [`${(s.firstMs / 1000).toFixed(2)} s`, "first token"],
+    s.totalMs != null && [`${(s.totalMs / 1000).toFixed(1)} s`, "total"],
+    s.tps != null && [String(s.tps), "tok/s"],
+    s.tokens != null && [String(s.tokens), "tokens"],
+    s.hardware && [shortHardware(s.hardware), "ran on"],
+  ].filter(Boolean);
+  if (!items.length) return "";
+  return `<button class="stats-bar" type="button" data-open="trace" title="Open run details" aria-label="Open run details">${items.map(([value, label]) => `<span class="stat"><b>${escapeHtml(value)}</b>${label}</span>`).join("")}</button>`;
 }
 
 function run(text) {
-  const simulated = !live || state.mode === "Workflow";
+  const simulated = !live;
   state.hasRun = true;
   els.empty.hidden = true;
   if (!state.chat) state.chat = newChat();
-  state.chat.messages.push({ role: "user", text, mode: state.mode, at: Date.now() });
+  state.chat.messages.push({ role: "user", text, at: Date.now() });
   if (!state.chat.renamed && state.chat.messages.filter((m) => m.role === "user").length === 1) state.chat.title = chatTitle(text);
   addUserMessage(text);
   const msg = addAssistantMessage(simulated);
@@ -1337,10 +1398,6 @@ function run(text) {
     } else if (event.type === "first-token") {
       firstMs = event.ms;
       $("#m-first").textContent = `${(event.ms / 1000).toFixed(2)} s`;
-    } else if (event.type === "tool-call") {
-      addToolCard(msg, event);
-    } else if (event.type === "tool-result") {
-      finishToolCard(msg, event);
     } else if (event.type === "delta") {
       msg._raw += event.text;
       scheduleRender(msg);
@@ -1369,7 +1426,7 @@ function run(text) {
       foot.innerHTML = `
         <button class="foot-action" type="button" data-copy-reply aria-label="Copy reply">${svgIcon("i-copy")}</button>
         <button class="foot-action" type="button" data-retry aria-label="Ask again">${svgIcon("i-refresh")}</button>
-        <button class="stats" type="button" data-open="trace" aria-label="Open run trace">${svgIcon("i-activity")}${((firstMs ?? 0) / 1000).toFixed(2)} s · ${stats.tps} tok/s${stats.hardware ? ` · ${shortHardware(stats.hardware)}` : ""}</button>`;
+        ${statsBar({ firstMs: firstMs ?? 0, totalMs: stats.totalMs, tps: stats.tps, tokens: stats.tokens, hardware: stats.hardware })}`;
     } else {
       items.forEach((li) => { if (li.dataset.state === "active") li.dataset.state = "cancelled"; });
       const failed = result === "failed";
@@ -1383,20 +1440,19 @@ function run(text) {
         error.className = "error-text";
         error.textContent = stats.message;
         foot.before(error);
-        foot.innerHTML = `<span class="chip" data-state="failed">Failed · ${stats.category.toLowerCase().replace(/_/g, " ")}</span>`;
+        foot.innerHTML = `<button class="chip" type="button" data-open="trace" data-state="failed">Failed · ${stats.category.toLowerCase().replace(/_/g, " ")}</button>`;
       } else {
-        foot.innerHTML = `<span class="chip" data-state="cancelled">Cancelled</span>`;
+        foot.innerHTML = `<button class="chip" type="button" data-open="trace" data-state="cancelled">Cancelled</button>`;
       }
     }
     if (result === "ok" || msg._raw.trim()) {
       state.chat.messages.push({
-        role: "assistant", text: msg._raw, refs: msg._refs, tools: msg._tools || [], model: model.short,
-        remote, mode: state.mode, status: result,
-        stats: result === "ok" ? { firstMs: firstMs ?? 0, tps: stats.tps, hardware: stats.hardware || null } : null, at: Date.now(),
+        role: "assistant", text: msg._raw, refs: msg._refs, model: model.short,
+        remote, status: result,
+        stats: result === "ok" ? { firstMs: firstMs ?? 0, totalMs: stats.totalMs, tps: stats.tps, tokens: stats.tokens, hardware: stats.hardware || null } : null, at: Date.now(),
       });
       saveChat();
     }
-    if (openSheetId !== "trace") $("#trace-dot").hidden = false;
     delete els.send.dataset.running;
     els.send.setAttribute("aria-label", "Run request");
     els.send.innerHTML = svgIcon("i-arrow-up");
@@ -1405,43 +1461,13 @@ function run(text) {
   }
 
   // Preview: a question about the sample trip shows a cited answer from the sample sources.
-  const previewAgent = !live && state.mode === "Agent" ? previewAgentRun(text) : null;
-  const previewCited = !previewAgent && !live && knowledge?.enabled && /lisbon|flight|trip/i.test(text) && knowledge.sources.some((src) => src.name === "Lisbon trip.md");
+  const previewCited = !live && knowledge?.enabled && /lisbon|flight|trip/i.test(text) && knowledge.sources.some((src) => src.name === "Lisbon trip.md");
   const stop = simulated
-    ? simulate(previewAgent ? { ...previewAgent, remote, tps: model.tps || 40 } : previewCited
+    ? simulate(previewCited
       ? { text: "Your flight leaves **Friday at 07:40** from **Terminal 2** [1].\n\n- Check-in closes **45 minutes** before departure [1]\n- Hotel check-in is after **15:00** [1]\n\nWant a reminder the evening before?", sources: ["prompt:helpful-assistant@5", "rag:Lisbon trip.md#2-3"], remote, tps: model.tps || 40 }
-      : { text: MODES[state.mode].reply({ model: model.name, backend: model.backend, remote }), remote, tps: model.tps || 40 }, onEvent)
+      : { text: CHAT_COPY.reply({ model: model.name, backend: model.backend, remote }), remote, tps: model.tps || 40 }, onEvent)
     : liveSource(text, onEvent);
   state.run = { cancel: () => { stop(); finish("cancelled"); } };
-}
-
-/* Browser preview only: what an agent run looks like, with tool calls. */
-function previewAgentRun(text) {
-  if (/flight|calendar.*sources|sources.*calendar/i.test(text)) {
-    return {
-      tools: [
-        { name: "search_sources", args: { query: "flight details" }, result: [{ source: "Lisbon trip.md", text: "We fly out on Friday at 07:40 from Terminal 2 (TAP TP1351)." }] },
-        { name: "add_calendar_event", args: { title: "Flight TP1351 to Lisbon", start: "2026-11-27 07:40", end: "2026-11-27 10:15", location: "Terminal 2" }, result: { status: "ready_for_user" } },
-      ],
-      text: "I found your flight in **Lisbon trip.md**: TAP **TP1351**, Friday 27 November at **07:40** from Terminal 2.\n\nI've prepared the calendar event. Tap **Add to Calendar** to review and save it.",
-    };
-  }
-  if (/text|sms|message .* late|tell/i.test(text)) {
-    return {
-      tools: [
-        { name: "find_contact", args: { name: "Mom" }, result: "- Mom: phone +91 98450 12345" },
-        { name: "send_sms", args: { to: "+91 98450 12345", text: "Running about 10 minutes late, see you soon!" }, result: { status: "ready_for_user" } },
-      ],
-      text: "Your text to **Mom** is ready. Tap **Review in Messages** to check it and send.",
-    };
-  }
-  return {
-    tools: [
-      { name: "calendar_events", args: { days: 1 }, result: "- Sun 22 Nov, 10:00–10:30: Team standup\n- Sun 22 Nov, 19:00: Dinner with Priya · at Toit" },
-      { name: "read_messages", args: { limit: 5 }, result: "- 22 Nov 09:12 · HDFC Bank: Rs 2,500 debited\n- 22 Nov 08:40 · Priya: See you at 7!" },
-    ],
-    text: "### Today\n\n- **10:00** Team standup (30 min)\n- **19:00** Dinner with Priya at Toit\n\n### Latest messages\n\n- **HDFC Bank:** ₹2,500 debited this morning\n- **Priya:** \"See you at 7!\"",
-  };
 }
 
 /* ---------- Composer ---------- */
@@ -1492,7 +1518,7 @@ const previewChats = {
     if (previewChats.memory) return previewChats.memory;
     const day = 864e5;
     const chat = (id, title, ago, q, a) => ({ id, title, renamed: false, createdAt: Date.now() - ago, updatedAt: Date.now() - ago,
-      messages: [{ role: "user", text: q, at: Date.now() - ago }, { role: "assistant", text: a, refs: [], tools: [], model: "Llama 3.2 3B", mode: "Chat", status: "ok", stats: { firstMs: 640, tps: 62 }, at: Date.now() - ago }] });
+      messages: [{ role: "user", text: q, at: Date.now() - ago }, { role: "assistant", text: a, refs: [], model: "Llama 3.2 3B", status: "ok", stats: { firstMs: 640, totalMs: 4200, tps: 62, tokens: 160 }, at: Date.now() - ago }] });
     previewChats.memory = {
       c1: chat("c1", "Plan a weekend in Lisbon", 2 * 36e5, "Plan a weekend in Lisbon", "### Saturday\n\n- **Morning:** Alfama walk and the castle\n- **Afternoon:** Tram 28 to Estrela\n\n### Sunday\n\n- Belém tower and pastéis de nata"),
       c2: chat("c2", "Explain the 50/30/20 budget rule", day + 4e6, "Explain the 50/30/20 budget rule", "Split take-home pay into **50%** needs, **30%** wants, **20%** savings."),
@@ -1542,7 +1568,6 @@ function resetConversationView() {
   renderTimeline(routeSteps());
   setStatus("idle", "Idle");
   setMetrics();
-  $("#trace-dot").hidden = true;
 }
 
 function startNewChat(announce) {
@@ -1558,32 +1583,25 @@ function startNewChat(announce) {
   if (announce) toast("New chat.");
 }
 
-/* Redraws a saved reply: Markdown, tool cards, citations, and actions, as it looked when it ran. */
+/* Redraws a saved reply: Markdown, citations, and the footer, as it looked when it ran. */
 function addSavedAssistant(m, prompt) {
   const msg = document.createElement("article");
   msg.className = "msg";
   msg.innerHTML = `
-    <div class="msg-head"><span class="dot" aria-hidden="true"></span><strong></strong><span>${m.remote ? "Remote" : "On-device"}</span>${m.mode && m.mode !== "Chat" ? `<span class="chip">${escapeHtml(m.mode)}</span>` : ""}</div>
-    <div class="tools"></div>
+    <div class="msg-head"><span class="dot" aria-hidden="true"></span><strong></strong><span>${m.remote ? "Remote" : "On-device"}</span></div>
     <div class="answer"></div>
     <div class="answer-sources" hidden></div>
     <div class="passage" hidden></div>
     <div class="msg-foot"></div>`;
   $(".msg-head strong", msg).textContent = m.model || "Assistant";
   els.conversation.append(msg);
-  const savedTools = (m.tools || []).map((t) => ({ ...t }));
-  Object.assign(msg, { _raw: m.text || "", _refs: m.refs || [], _prompt: prompt, _tools: [] });
-  savedTools.forEach((t) => { // redraws cards (and action buttons) without duplicating the saved list
-    addToolCard(msg, t);
-    if (t.result != null) finishToolCard(msg, t);
-  });
-  msg._tools = savedTools;
+  Object.assign(msg, { _raw: m.text || "", _refs: m.refs || [], _prompt: prompt });
   renderAnswer(msg);
   renderSourceChips(msg);
   $(".msg-foot", msg).innerHTML = m.status === "cancelled" ? `<span class="chip" data-state="cancelled">Cancelled</span>` : `
     <button class="foot-action" type="button" data-copy-reply aria-label="Copy reply">${svgIcon("i-copy")}</button>
     <button class="foot-action" type="button" data-retry aria-label="Ask again">${svgIcon("i-refresh")}</button>
-    ${m.stats ? `<span class="stats">${svgIcon("i-activity")}${(m.stats.firstMs / 1000).toFixed(2)} s · ${m.stats.tps} tok/s${m.stats.hardware ? ` · ${shortHardware(m.stats.hardware)}` : ""}</span>` : ""}`;
+    ${m.stats ? statsBar(m.stats) : ""}`;
 }
 
 function openChat(id) {
@@ -1618,6 +1636,7 @@ let pendingDelete = null;
 function renderHistory() {
   const q = $("#history-search").value.trim().toLowerCase();
   const chats = listChats().filter((c) => !q || `${c.title} ${c.preview}`.toLowerCase().includes(q));
+  $("#erase-row").hidden = !listChats().length;
   if (!chats.length) {
     $("#history-list").innerHTML = `<p class="empty-row">${q ? "No chats match." : "No saved chats yet. Your conversations appear here after the first reply."}</p>`;
     return;
@@ -1646,7 +1665,6 @@ document.addEventListener("click", (event) => {
   const del = event.target.closest("[data-delete-chat]")?.dataset.deleteChat;
   const rename = event.target.closest("[data-rename-chat]")?.dataset.renameChat;
   if (event.target.closest("[data-open='history']")) { pendingDelete = null; $("#history-search").value = ""; renderHistory(); }
-  if (event.target.closest("[data-new-chat]")) startNewChat(true);
   if (open) openChat(open);
   if (askDelete) { pendingDelete = askDelete; renderHistory(); setTimeout(() => { if (pendingDelete === askDelete) { pendingDelete = null; if (openSheetId === "history") renderHistory(); } }, 3000); }
   if (del) { pendingDelete = null; deleteChat(del); }
@@ -1681,16 +1699,9 @@ function startRename(id) {
 
 
 /* ---------- Start ---------- */
+try { state.favorite = live ? JSON.parse(bridge.settings()).favoriteModel || null : localStorage.getItem("t2a.favorite") || null; } catch { /* no saved default */ }
 if (live) {
-  // Not wired in Studio yet: memory (T2AI-025), RAG (T2AI-024).
   $(".sim-badge").hidden = true;
-  state.memory = false;
-  [["#memory-switch", "Arrives with the memory engine (T2AI-025)"]].forEach(([id, note]) => {
-    const input = $(id);
-    input.checked = false;
-    input.disabled = true;
-    $("small", input.closest(".switch-row")).textContent = note;
-  });
   MODELS = {};
   state.model = null;
   loadLiveModels();
@@ -1700,9 +1711,60 @@ loadSettings();
 loadPrivateMode();
 loadKnowledge();
 loadConnections();
-if (live && bridge.takeOpenSources()) showView("sources");
+if (live && bridge.takeOpenSources()) showView("intelligence");
 renderModels();
 renderRuntime();
-renderMode();
+renderEmptyState();
 renderTimeline(routeSteps());
 updateSend();
+
+/* ---------- Default model: tap the star beside a model; Studio opens on it ---------- */
+document.addEventListener("click", (event) => {
+  const id = event.target.closest("[data-fav]")?.dataset.fav;
+  if (!id) return;
+  state.favorite = state.favorite === id ? null : id;
+  if (live) bridge.setFavoriteModel(state.favorite || "");
+  else { try { state.favorite ? localStorage.setItem("t2a.favorite", state.favorite) : localStorage.removeItem("t2a.favorite"); } catch { /* private mode */ } }
+  if (state.favorite && !MODELS[id]?.unavailable) state.model = id; // use it right away too
+  renderModels();
+  renderRuntime();
+  toast(state.favorite ? `${MODELS[id]?.name || "This model"} is now your default model.` : "Default model cleared.");
+});
+
+/* ---------- Home: the way back from a conversation. The conversation stays saved in Chats. ---------- */
+function atHome() { return state.view === "chat" && !els.empty.hidden; }
+function syncHome() {
+  $("#back-home").hidden = atHome();
+  $("#home").disabled = atHome();
+}
+$("#home").addEventListener("click", () => startNewChat(false));
+// Back is one step: from another tab to the chat, from a conversation to the home screen.
+$("#back-home").addEventListener("click", () => (state.view !== "chat" ? showView("chat") : startNewChat(false)));
+new MutationObserver(syncHome).observe(els.empty, { attributes: true, attributeFilter: ["hidden"] });
+syncHome();
+
+/* ---------- Keyboard: when it opens the window gets shorter. Hide the suggestions and notice so nothing is squeezed. ---------- */
+let tallestViewport = window.innerHeight;
+function syncKeyboard() {
+  const height = Math.min(window.innerHeight, window.visualViewport?.height ?? Infinity);
+  tallestViewport = Math.max(tallestViewport, height);
+  document.documentElement.classList.toggle("keyboard-open", height < tallestViewport - 150);
+}
+window.addEventListener("resize", syncKeyboard);
+window.visualViewport?.addEventListener("resize", syncKeyboard);
+
+/* Tapping Private or Local intelligence must not take focus from the message box, or the keyboard closes
+   and the screen jumps back. Cancelling the press keeps the focus where it is; the tap still counts as a click. */
+["#pm-chip", "#li-chip"].forEach((selector) => {
+  for (const type of ["pointerdown", "mousedown"]) $(selector).addEventListener(type, (event) => event.preventDefault());
+});
+
+/* ---------- Erase all chats (one click, in Chats) ---------- */
+document.addEventListener("click", (event) => {
+  if (!event.target.closest("[data-erase-chats]")) return;
+  if (live) bridge.eraseAllChats();
+  else { try { localStorage.removeItem("t2a.chats"); } catch { /* private mode: nothing stored */ } }
+  startNewChat(false);
+  renderHistory();
+  toast("All chats erased.");
+});

@@ -16,7 +16,7 @@ import java.util.regex.Pattern;
  * the calendar, or notifications, this reads the newest items from the phone at that moment and
  * gives them to the model through the Context Manager. Only connections the user turned on are read.
  *
- * <p>ponytail: keyword intent detection. Replace with a small classifier or agent tools if
+ * <p>ponytail: keyword intent detection. Replace with a small classifier if
  * questions slip through.
  */
 final class PhoneContextSource extends BlockingContextSource {

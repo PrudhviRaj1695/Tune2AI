@@ -84,4 +84,14 @@ public class ChatStoreTest {
         }
         assertFalse(new File(dir.getParentFile(), "x.json").exists());
     }
+
+    @Test
+    public void eraseAllRemovesEveryChatAndTheIndex() throws Exception {
+        store.save(chat("a1", "One", 1L, "hi"));
+        store.save(chat("b2", "Two", 2L, "hello"));
+        store.deleteAll();
+        assertEquals("[]", new JSONArray(store.list()).toString());
+        assertEquals("null", store.load("a1"));
+        assertEquals("null", store.load("b2"));
+    }
 }

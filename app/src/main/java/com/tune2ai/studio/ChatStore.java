@@ -17,7 +17,7 @@ import java.util.regex.Pattern;
  * Saved conversations for the Chats list: one JSON file per chat in app-private storage, plus an
  * index (title, preview, time, message count) so the list opens without reading every chat.
  *
- * The page owns the transcript format (what it needs to redraw a chat: text, citations, tool calls,
+ * The page owns the transcript format (what it needs to redraw a chat: text, citations,
  * timings); this class only stores it. The model-facing history lives in the SDK's chat session with
  * the same id. Plain Java with no Android types, so it is unit-tested on the JVM.
  */
@@ -105,6 +105,15 @@ final class ChatStore {
             removed = true;
         }
         return removed;
+    }
+
+    /** Erases every saved chat file and the index. */
+    synchronized void deleteAll() throws IOException {
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            if (!f.delete() && f.exists()) throw new IOException("Could not delete " + f.getName());
+        }
     }
 
     private JSONObject readIndex() {

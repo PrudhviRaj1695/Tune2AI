@@ -36,7 +36,6 @@ public final class MainActivity extends Activity {
     private WebView webView;
     private Tune2AI ai;
     private final PhoneContextSource phone = new PhoneContextSource();
-    private AgentTools agentTools;
     private StudioBridge bridge;
     private final RemoteSettings remote = new RemoteSettings();
 
@@ -44,11 +43,7 @@ public final class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        agentTools = new AgentTools();
-        Tune2AI.Builder builder = new Tune2AI.Builder(this);
-        // Agent tools: look things up in sources and phone data; prepare actions the user confirms.
-        for (Tool tool : agentTools.tools()) builder.addTool(tool);
-        ai = builder
+        ai = new Tune2AI.Builder(this)
                 .addBackend(new LlamaBackend(LlamaBackend.defaultThreads(), true, getFilesDir()))
                 .addBackend(new RemoteBackend(() -> remote.baseUrl, () -> remote.apiKey, "remote", true,
                         15_000, 60_000, () -> remote.provider))
@@ -60,16 +55,6 @@ public final class MainActivity extends Activity {
                 .addContextSource(phone)
                 // Context in the latest message: the conversation prefix stays cached between turns.
                 .contextInLatestMessage(true)
-                // Demo tools for Agent mode. Handlers run on a background thread.
-                .addTool(new Tool("device_status",
-                        "Reports this device's free RAM, battery level, and thermal state.",
-                        args -> deviceStatus()))
-                .addTool(new Tool("list_models",
-                        "Lists the AI models installed in Tune2AI Studio and whether each is loaded.",
-                        args -> modelsSummary()))
-                .addTool(new Tool("current_time",
-                        "Returns the current local date and time.",
-                        args -> JSONObject.quote(new Date().toString())))
                 .build();
 
         webView = new WebView(this);
@@ -93,7 +78,7 @@ public final class MainActivity extends Activity {
             WebView.setWebContentsDebuggingEnabled(true); // chrome://inspect in debug builds only
         }
 
-        bridge = new StudioBridge(this, webView, ai, remote, phone, agentTools);
+        bridge = new StudioBridge(this, webView, ai, remote, phone);
         webView.addJavascriptInterface(bridge, "Tune2AIBridge");
 
         // Edge-to-edge is enforced from targetSdk 35: pad for system bars and the keyboard.
@@ -141,41 +126,6 @@ public final class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         bridge.onShare(intent);
-    }
-
-    /** Compact, plainly labelled model list: small models misread raw fields like sizeBytes. */
-    private String modelsSummary() {
-        JSONArray out = new JSONArray();
-        for (ModelInfo info : ai.getModels().listBlocking()) {
-            JSONObject o = new JSONObject();
-            try {
-                o.put("name", info.getDescriptor().getName());
-                o.put("runs_on", RemoteBackend.FORMAT.equals(info.getDescriptor().getFormat()) ? "remote server" : "this device");
-                ModelState state = info.getState();
-                o.put("status", state instanceof ModelState.Loaded ? "loaded"
-                        : state instanceof ModelState.Unavailable ? "unavailable" : "installed, not loaded");
-                out.put(o);
-            } catch (JSONException ignored) {
-                // values above are always valid
-            }
-        }
-        return out.toString();
-    }
-
-    private String deviceStatus() {
-        ResourceSnapshot s = ai.resources();
-        JSONObject o = new JSONObject();
-        try {
-            o.put("free_memory_mb", s.getAvailableMemoryBytes() / (1024 * 1024));
-            o.put("total_memory_mb", s.getTotalMemoryBytes() / (1024 * 1024));
-            o.put("low_memory", s.getLowMemory());
-            o.put("battery_percent", s.getBatteryPercent() == null ? JSONObject.NULL : s.getBatteryPercent());
-            o.put("charging", s.getCharging() == null ? JSONObject.NULL : s.getCharging());
-            o.put("thermal", s.getThermal().name().toLowerCase(java.util.Locale.ROOT));
-        } catch (JSONException ignored) {
-            // values above are always valid
-        }
-        return o.toString();
     }
 
     @Override

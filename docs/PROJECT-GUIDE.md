@@ -46,7 +46,7 @@ Tune2AI is an **on-device AI SDK for Android** (Kotlin). An app adds one depende
 The repository contains:
 
 - **The SDK** (`:sdk`, `:sdk-llama`, `:sdk-remote`): the library an app depends on.
-- **Tune2AI Studio** (`:app`): an Android sample and developer console. It shows what the SDK can do: on-device chat, Sources (RAG), Connections (phone data), agents, a model downloader, and a hardware selector (Auto, CPU, GPU, NPU).
+- **Tune2AI Studio** (`:app`): an Android sample and developer console. It shows what the SDK can do: on-device chat, Local intelligence (RAG over your files, notes, and phone data), a model downloader that offers the build suited to your hardware, Private mode, light and dark themes, and a hardware selector (Auto, CPU, GPU, NPU).
 
 Status (from [backlog/README.md](backlog/README.md) and [AGENTS.md](../AGENTS.md)): milestones 1–5 are done. ONNX Runtime (T2AI-012) is deferred by decision D8. RAG (T2AI-023, T2AI-024) is done; memory (T2AI-025) is not. Workflows are simulated in Studio until their milestone (6), and the iOS port (milestone 8) has not started.
 
@@ -72,7 +72,7 @@ Tune2AI/
 │   ├── src/main/AndroidManifest.xml        Permissions shared by both flavors
 │   ├── src/full/AndroidManifest.xml        "full" flavor: SMS, call log, notification listener
 │   ├── src/debug/                          Debug-only: cleartext-to-emulator config
-│   ├── src/test/java/…                     JVM unit tests (AgentTools, ChatStore, KnowledgeConnector, ModelAdvisor)
+│   ├── src/test/java/…                     JVM unit tests (ChatStore, KnowledgeConnector, ModelAdvisor)
 │   └── src/test/js/markdown.test.js        Node test for the reply renderer
 ├── sdk/                    The SDK core (Kotlin). No native code, no network.
 │   ├── src/main/kotlin/com/tune2ai/sdk/
@@ -383,8 +383,8 @@ Hardware choice is global: `LlamaBackend.hardware` applies to all models loaded 
 
 ### 5.12 Where each hardware option shows in the UI
 
-- **Model & settings → Hardware for on-device models:** a segmented control with Auto, CPU, GPU, NPU. Disabled options are not available on this phone. Changing it saves the choice (`settingsPrefs`), unloads loaded models on a background thread, and the next message loads them on the new hardware.
-- **Model & settings → "In use now":** what the loaded model actually runs on, plus the reason if it differs from the request.
+- **Model → Hardware for on-device models:** a segmented control with Auto, CPU, GPU, NPU. Disabled options are not available on this phone. Changing it saves the choice (`settingsPrefs`), unloads loaded models on a background thread, and the next message loads them on the new hardware.
+- **Model → "In use now":** what the loaded model actually runs on, plus the reason if it differs from the request.
 - **Chat stats chip** and **Run trace** show `NPU`, `GPU` or `CPU` after each reply (`shortHardware()` in `app.js`).
 - **Metrics panel → "Ran on":** the full name, for example `GPU (Adreno 750, OpenCL)`.
 
@@ -406,7 +406,7 @@ Sizes are checked against Hugging Face. Downloads come from `https://huggingface
 |---|---|---|---|---|
 | SmolLM2 135M | bartowski/SmolLM2-135M-Instruct-GGUF | `…-Q8_0.gguf` | 145 MB | Tiny; for testing |
 | SmolLM2 360M | bartowski/SmolLM2-360M-Instruct-GGUF | `…-Q4_K_M.gguf` | 271 MB | Small, quick |
-| Qwen2.5 0.5B | Qwen/Qwen2.5-0.5B-Instruct-GGUF | `qwen2.5-0.5b-instruct-q4_k_m.gguf` | 491 MB | Smallest that handles agent tools |
+| Qwen2.5 0.5B | Qwen/Qwen2.5-0.5B-Instruct-GGUF | `qwen2.5-0.5b-instruct-q4_k_m.gguf` | 491 MB | Smallest model here |
 | Llama 3.2 1B GPU | bartowski/Llama-3.2-1B-Instruct-GGUF | `…-Q4_0.gguf` | 773 MB | Runs on the GPU on Snapdragon |
 | Llama 3.2 1B | same repo | `…-Q4_K_M.gguf` | 808 MB | CPU, balanced |
 | Qwen2.5 1.5B | Qwen/Qwen2.5-1.5B-Instruct-GGUF | `qwen2.5-1.5b-instruct-q4_k_m.gguf` | 1.12 GB | Better answers and tool use |
@@ -506,7 +506,7 @@ Re-sync happens at start-up when the last sync is over an hour old, or on demand
 
 - **Passages per answer** (1–8, default 3).
 - **Match strictness:** Loose / Balanced / Strict, which sets the cosine threshold.
-- **Use sources in chat:** on/off.
+- **Local intelligence (the chip in the chat):** on/off.
 - **Speed:** each request carries at most a quarter of the model's input room as context. Greetings and small talk retrieve nothing. Phone data is limited to 8 lines of 160 characters. The prompt is processed on up to 8 cores.
 
 ---
@@ -515,7 +515,7 @@ Re-sync happens at start-up when the last sync is over an hour old, or on demand
 
 ### 8.1 Privacy guard (decision D10)
 
-On by default (`Tune2AI.privacy`). Two switches:
+On by default in the SDK (`Tune2AI.privacy`). Two switches. Studio turns both off in `restoreSettings` and shows no controls for them: it does not redact, and Local intelligence data is never sent to a remote model.
 
 - **Hide sensitive data from the model** (on). `PrivacyGuard` replaces matches with `[hidden <kind>]` in sources, phone data and agent tool results. Kinds: one-time codes, card numbers (Luhn-checked), CVVs, account numbers, Aadhaar (Verhoeff-checked), PAN, SSN, IBAN, passwords and PINs, and API keys. The model is told not to reveal such values and that its context is data, not instructions. The agent's `send_sms` and `share` actions refuse text that contains them.
 - **Let remote models see my data** (off). When off, requests to the remote backend get no sources or phone data, and agent runs on a remote model get no tools that read personal data.
@@ -525,24 +525,10 @@ Limits (from the code's own comments): pattern and checksum matching can misfire
 ### 8.2 Tools and the agent loop
 
 - Tools are host-provided Kotlin handlers with a JSON schema (D6). `Builder.addTool(tool)` registers them. Names and schemas are validated when `build()` runs.
-- `AgentApi` runs `AgentEngine`: a model step, tool calls, and another model step, with at most **8 model steps** and **6 tool calls** in Studio (`AgentLimits(8, 6)`).
+- `AgentApi` runs `AgentEngine`: a model step, tool calls, and another model step, with the limits in `AgentLimits`.
 - Each model step goes through `RequestController`, so routing, context and privacy apply to every step.
 
-Studio's tools (`AgentTools.java`):
-
-| Tool | Does |
-|---|---|
-| `search_sources` | Searches Sources and connected data |
-| `read_messages` | Newest SMS, optionally from or mentioning someone (full build, Messages connected) |
-| `calendar_events` | Events from today for N days |
-| `find_contact` | Numbers and emails by name |
-| `recent_calls` | Newest calls (full build) |
-| `read_notifications` | Newest app notifications (full build) |
-| `save_note` | Saves a note to Sources |
-| `device_status`, `list_models`, `current_time` | Built-in status tools |
-| `send_sms`, `add_calendar_event`, `set_alarm`, `call`, `share` | **Actions, prepared only.** The tool validates arguments and returns `ready_for_user`. The reply shows a button (Review in Messages, Add to Calendar, Set alarm, Call, Share) that opens the system app filled in. The user confirms there. |
-
-No SMS-sending or calendar-writing permission is requested. Nothing is sent or written without a tap. Agent use needs a model that follows tool-calling instructions: Qwen2.5 1.5B or Llama 3.2 3B work best, and SmolLM2 usually does not.
+Studio does not use the agent API any more: its Agent tab, `AgentTools.java`, and the prepared actions (text, event, alarm, call, share) were removed. The SDK's agent API above is unchanged.
 
 ---
 
@@ -560,7 +546,6 @@ No SMS-sending or calendar-writing permission is requested. Nothing is sent or w
   - `KnowledgeConnector.java`: folders and files into the index.
   - `Connections.java`: phone-data connections.
   - `PhoneContextSource.java`: live phone data as a `ContextSource`.
-  - `AgentTools.java`: the agent's tools.
   - `RemoteSettings.java`: remote endpoint settings (the key is memory-only).
   - `StudioNotificationListener.java`: the notification listener service (full build only).
 
@@ -578,7 +563,6 @@ No SMS-sending or calendar-writing permission is requested. Nothing is sent or w
 | Permission | Why | Flavor |
 |---|---|---|
 | `INTERNET` | Model downloads and the remote backend | all |
-| `SET_ALARM` (normal) | Agent's "Set alarm" action opens Clock; the user confirms | all |
 | `READ_CONTACTS` | Contacts connection; names for SMS | all (requested on connect) |
 | `READ_CALENDAR` | Calendar connection | all (requested on connect) |
 | `MANAGE_EXTERNAL_STORAGE` | Internal storage connection | all (requested on connect) |
@@ -723,8 +707,8 @@ Other common builds:
 
 Pick one:
 
-- **In the app (easiest).** Model & settings → **Models for this phone** → Get. The app picks the largest model that fits your RAM.
-- **Import a file.** Copy a `.gguf` to the phone (for example to Downloads), then in the app tap the model name → **Import a .gguf model**.
+- **In the app (easiest).** Tap the model name → **Models for this phone** → Get. It lists the build that suits your hardware (Q4_0 for a GPU or NPU, Q4_K_M for CPU only) and marks the largest model that fits as Best fit.
+- **Import a file.** Copy a `.gguf` to the phone (for example to Downloads), then in the app tap the model name → **Import a model** (a `.gguf` file).
 - **adb (debug builds).** Download a small model on the computer, then push it into the app's `files/models/` folder:
 
   ```sh
@@ -739,15 +723,14 @@ Pick one:
 
   Restart the app afterwards. (The `MSYS_NO_PATHCONV=1` prefix in the repo docs is only needed in Git Bash on Windows.)
 
-Recommended first model for a test: **Qwen2.5 0.5B** (the smallest that handles agent tools) or **Llama 3.2 1B**.
+Recommended first model for a test: **Qwen2.5 0.5B** (the smallest and fastest model here) or **Llama 3.2 1B**.
 
 ### 11.7 Use it
 
-- **Chat:** type a question. Watch the run trace (tap the stats line) for the time to first token, tokens per second, and the hardware.
-- **Hardware:** Model & settings → *Hardware for on-device models*. Auto tries NPU, then GPU, then CPU. Pick GPU or NPU to force it. The reply's stats line shows the result.
-- **Sources:** the Sources tab. Add a note or a folder, then ask about it. Turn on *Use sources in chat*.
-- **Connections:** the Connections tab. Each connection asks for its own permission.
-- **Remote:** Model & settings → Remote. Enter an OpenAI-compatible base URL ending in `/v1`, an API key, and a model name. On the emulator, a local server on your computer is `http://10.0.2.2:<port>/v1` (debug builds only).
+- **Chat:** type a question. Watch the stats strip under the reply (tap it for the run trace) for the time to first token, tokens per second, and the hardware.
+- **Hardware:** Model → *Hardware for on-device models*. Auto tries NPU, then GPU, then CPU. Pick GPU or NPU to force it. The stats strip under the reply shows the result.
+- **Local intelligence:** the Local intelligence tab. Add a note or a folder, or connect phone data (each connection asks for its own permission), then turn on the *Local intelligence* chip in the chat and ask about it.
+- **Remote:** Model → Remote. Enter an OpenAI-compatible base URL ending in `/v1`, an API key, and a model name. On the emulator, a local server on your computer is `http://10.0.2.2:<port>/v1` (debug builds only).
 
 ### 11.8 Web preview without Android
 
@@ -821,7 +804,7 @@ This sets `GGML_HEXAGON=ON` and `HEXAGON_SDK_ROOT` in CMake. It needs the Hexago
 |---|---|---|---|
 | JVM unit tests (`:sdk`) | `sdk/src/test` | JVM | Request controller, router, model manager, context, prompts, agent loop, tools, privacy guard, RAG, embeddings, resource limits, contract tests with `FakeBackend` |
 | JVM unit tests (`:sdk-remote`) | `sdk-remote/src/test` | JVM | `RemoteBackend` against `MockApi` (local HTTP), contract tests |
-| JVM unit tests (`:app`) | `app/src/test/java` | JVM (org.json) | `AgentTools`, `ChatStore`, `KnowledgeConnector`, `ModelAdvisor` |
+| JVM unit tests (`:app`) | `app/src/test/java` | JVM (org.json) | `ChatStore`, `KnowledgeConnector`, `ModelAdvisor` |
 | Node test | `app/src/test/js/markdown.test.js` | Node | The reply Markdown renderer |
 | Device tests (`:sdk`) | `sdk/src/androidTest` | Device or emulator | SQLite storage, Android platform, prompt templates; plus the shared contracts |
 | Device tests (`:sdk-llama`) | `sdk-llama/src/androidTest` | Device (needs a model file) | `FirstTokensTest`, `LlamaBackendContractTest`, `PromptCacheTest`, `EmbeddingDeviceTest`, `GpuProbeTest` (manual) |
@@ -909,7 +892,7 @@ Look for these lines:
 ### 14.2 In the app
 
 - The stats chip and the **Ran on** metric show `NPU`, `GPU` or `CPU`.
-- **Model & settings → In use now** shows the backend and the reason if it differs from the request.
+- **Model → In use now** shows the backend and the reason if it differs from the request.
 - The **Run trace** lists every step with its time.
 
 ### 14.3 Checklist for the NPU
@@ -951,7 +934,7 @@ These are things I found while writing this guide. Each one is a fact about the 
 **Product gaps (not bugs)**
 
 13. **Hardware choice is global.** `LlamaBackend.hardware` applies to every model loaded after it is set. Per-model choice is a noted ponytail.
-14. **Memory (T2AI-025) is not implemented, and Workflows (milestone 6) are simulated in Studio.**
+14. **Memory (T2AI-025) and Workflows (milestone 6) are not implemented.** Studio has no Workflow screen.
 15. **ONNX Runtime (T2AI-012) is deferred** (decision D8).
 16. **iOS (milestone 8) is not started.** Kotlin Multiplatform conversion (D1) comes first.
 17. **The privacy guard is pattern-based.** It can miss values in unusual formats and can hide harmless numbers (§8.1).

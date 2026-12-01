@@ -13,7 +13,6 @@ import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 
 import com.tune2ai.sdk.Tune2AI;
-import com.tune2ai.sdk.api.AgentLimits;
 import com.tune2ai.sdk.api.BackendInfo;
 import com.tune2ai.sdk.api.Cancellable;
 import com.tune2ai.sdk.api.ModelDescriptor;
@@ -76,9 +75,7 @@ final class StudioBridge {
     private final ChatStore chats;
     private volatile String pendingConnect; // connection waiting for a permission answer or a settings visit
 
-    private final AgentTools agentTools;
-
-    StudioBridge(Activity activity, WebView webView, Tune2AI ai, RemoteSettings remote, PhoneContextSource phone, AgentTools agentTools) {
+    StudioBridge(Activity activity, WebView webView, Tune2AI ai, RemoteSettings remote, PhoneContextSource phone) {
         this.activity = activity;
         this.webView = webView;
         this.ai = ai;
@@ -88,8 +85,6 @@ final class StudioBridge {
         this.chats = new ChatStore(new File(activity.getFilesDir(), "chats"));
         this.connections = new Connections(activity, ai.getKnowledge(), connector);
         phone.attach(connections);
-        this.agentTools = agentTools;
-        agentTools.attach(connections, ai.getKnowledge(), ai.getPrivacy());
         restoreSettings();
         indexer.execute(this::syncDueConnections);
         android.content.SharedPreferences prefs = activity.getSharedPreferences("knowledge", Activity.MODE_PRIVATE);
@@ -105,13 +100,9 @@ final class StudioBridge {
         try {
             JSONObject req = new JSONObject(requestJson);
             String id = req.getString("id");
-            if (settingsPrefs().getBoolean("privateMode", false) && !"remote".equals(req.optString("backend"))) {
-                String requestedModel = req.optString("model", "");
-                ModelAdvisor.Entry known = ModelAdvisor.find(requestedModel);
-                if (known == null || !known.openSource) {
-                    notice("Private mode blocks this local model because its license is not verified as open source.");
-                    return;
-                }
+            if (settingsPrefs().getBoolean("privateMode", false) && "remote".equals(req.optString("backend"))) {
+                notice("Private mode is on, so cloud models are off. Turn it off in the chat to use one.");
+                return;
             }
             RequestOptions options = new RequestOptions(
                     req.isNull("model") ? null : req.getString("model"),
@@ -123,28 +114,14 @@ final class StudioBridge {
                     Collections.singletonMap("today", MainActivity.today()));
             String prompt = req.getString("prompt");
             runModels.put(id, "remote".equals(req.optString("backend")) ? "remote" : req.isNull("model") ? "" : req.getString("model"));
-            Cancellable handle = "Agent".equals(req.optString("mode"))
-                    ? ai.getAgent().stream(prompt, agentToolsFor(req), new AgentLimits(8, 6), options, event -> deliver(id, event))
-                    : ai.getChat().session(sessionOf(req)).stream(prompt, options, event -> deliver(id, event));
+            Cancellable handle = ai.getChat().session(sessionOf(req)).stream(prompt, options, event -> deliver(id, event));
             running.put(id, handle);
         } catch (JSONException e) {
             notice("Could not read the request: " + e.getMessage());
         }
     }
 
-    /** All tools, or (privacy guard) none that read personal data when a remote model runs the agent. */
-    private java.util.Set<String> agentToolsFor(JSONObject req) {
-        boolean remoteRun = "remote".equals(req.optString("backend"));
-        if (!remoteRun || ai.getPrivacy().getPersonalContextWithRemote()) return null;
-        java.util.Set<String> allowed = new java.util.HashSet<>();
-        for (com.tune2ai.sdk.api.Tool t : agentTools.tools()) if (!AgentTools.PERSONAL.contains(t.getName())) allowed.add(t.getName());
-        allowed.add("current_time");
-        allowed.add("device_status");
-        allowed.add("list_models");
-        return allowed;
-    }
-
-    // ---------- Settings: system prompt, privacy guard, chunking ----------
+    // ---------- Settings: system prompt, chunking ----------
 
     private static final String PROMPT_ID = "helpful-assistant";
     private static final int FIRST_CUSTOM_VERSION = 100; // above the built-in versions
@@ -156,8 +133,9 @@ final class StudioBridge {
     /** Applies saved settings to the SDK at startup. */
     private void restoreSettings() {
         android.content.SharedPreferences p = settingsPrefs();
-        ai.getPrivacy().setRedactSensitive(p.getBoolean("redact", true));
-        ai.getPrivacy().setPersonalContextWithRemote(p.getBoolean("remoteContext", false));
+        // Privacy guard removed from Studio: no redaction, and Local intelligence data never goes to a remote model.
+        ai.getPrivacy().setRedactSensitive(false);
+        ai.getPrivacy().setPersonalContextWithRemote(false);
         ai.getKnowledge().setChunking(com.tune2ai.sdk.services.rag.ChunkingStrategy.of(p.getString("chunking", "auto")));
         ai.getKnowledge().setPreferredEmbeddingModel(p.getString("embedder", null));
         ai.getKnowledge().setIncludeNeighbors(p.getBoolean("neighbors", false));
@@ -181,9 +159,8 @@ final class StudioBridge {
                     .put("defaultPrompt", MainActivity.SYSTEM_PROMPT)
                     .put("customPrompt", p.contains("prompt"))
                     .put("promptVersion", p.contains("prompt") ? p.getInt("promptVersion", FIRST_CUSTOM_VERSION) : 5)
-                    .put("redact", ai.getPrivacy().getRedactSensitive())
-                    .put("remoteContext", ai.getPrivacy().getPersonalContextWithRemote())
                     .put("privateMode", p.getBoolean("privateMode", false))
+                    .put("favoriteModel", p.getString("favoriteModel", ""))
                     .put("chunking", ai.getKnowledge().getChunking().getId())
                     .put("neighbors", ai.getKnowledge().getIncludeNeighbors())
                     .put("strategies", strategies)
@@ -225,13 +202,6 @@ final class StudioBridge {
 
     private void registerPrompt(String text, int version) {
         ai.addPromptTemplate(new com.tune2ai.sdk.services.prompt.PromptTemplate(PROMPT_ID, version, text, Collections.singleton("today")));
-    }
-
-    @JavascriptInterface
-    public void setPrivacy(boolean redact, boolean remoteContext) {
-        ai.getPrivacy().setRedactSensitive(redact);
-        ai.getPrivacy().setPersonalContextWithRemote(remoteContext);
-        settingsPrefs().edit().putBoolean("redact", redact).putBoolean("remoteContext", remoteContext).apply();
     }
 
     /** Chunking strategy for new documents, and neighbour expansion. "Apply" re-splits existing ones. */
@@ -310,26 +280,18 @@ final class StudioBridge {
         ai.getChat().session("chat-" + id).clearAsync();
     }
 
-    /**
-     * Runs an action the agent prepared (send_sms, add_calendar_event, set_alarm, call, share), only
-     * when the user taps its button. Opens the system app filled in; the user confirms there.
-     */
+    /** Erases every saved chat and its model-facing history (the one-click "Erase all chats" in Chats). */
     @JavascriptInterface
-    public void performAction(String tool, String argumentsJson) {
-        if (!AgentTools.ACTIONS.contains(tool)) return;
+    public void eraseAllChats() {
         try {
-            Intent intent = agentTools.intentFor(tool, new JSONObject(argumentsJson));
-            activity.runOnUiThread(() -> {
-                try {
-                    activity.startActivity(intent);
-                } catch (android.content.ActivityNotFoundException e) {
-                    notice("No app on this phone can do that.");
-                }
-            });
-        } catch (JSONException | java.text.ParseException e) {
-            notice("Could not prepare that action: " + e.getMessage());
-        } catch (SecurityException e) {
-            notice(e.getMessage()); // privacy guard refused it
+            JSONArray all = new JSONArray(chats.list());
+            for (int i = 0; i < all.length(); i++) {
+                String id = all.getJSONObject(i).optString("id");
+                if (ChatStore.validId(id)) ai.getChat().session("chat-" + id).clearAsync();
+            }
+            chats.deleteAll();
+        } catch (IOException | JSONException e) {
+            notice("Could not erase the chats: " + e.getMessage());
         }
     }
 
@@ -346,34 +308,23 @@ final class StudioBridge {
         running.clear();
     }
 
-    /** Private mode disables local models without a verified open-source license. */
+    /** The starred model: Studio opens on it. An empty id clears it. */
+    @JavascriptInterface
+    public void setFavoriteModel(String id) {
+        settingsPrefs().edit().putString("favoriteModel", id == null ? "" : id).apply();
+    }
+
+    /** Private mode: only models on this phone answer. A cloud (remote) run in progress is cancelled. */
     @JavascriptInterface
     public void setPrivateMode(boolean enabled) {
         settingsPrefs().edit().putBoolean("privateMode", enabled).apply();
-        if (enabled) {
-            ModelAdvisor.Entry downloading = ModelAdvisor.find(downloadingId == null ? "" : downloadingId);
-            if (downloading != null && !downloading.openSource) downloadCancelled.set(true);
-            for (Map.Entry<String, String> run : runModels.entrySet()) {
-                String modelId = run.getValue();
-                ModelAdvisor.Entry known = ModelAdvisor.find(modelId);
-                if (!"remote".equals(modelId) && (known == null || !known.openSource)) {
-                    Cancellable handle = running.remove(run.getKey());
-                    if (handle != null) handle.cancel();
-                }
+        if (!enabled) return;
+        for (Map.Entry<String, String> run : runModels.entrySet()) {
+            if ("remote".equals(run.getValue())) {
+                Cancellable handle = running.remove(run.getKey());
+                if (handle != null) handle.cancel();
             }
         }
-        io.execute(() -> {
-            if (enabled) {
-                for (ModelInfo info : ai.getModels().listBlocking()) {
-                    if (RemoteBackend.FORMAT.equals(info.getDescriptor().getFormat())) continue;
-                    ModelAdvisor.Entry known = ModelAdvisor.find(info.getDescriptor().getId());
-                    if ((known == null || !known.openSource) && info.getState() instanceof ModelState.Loaded) {
-                        ai.getModels().unloadBlocking(info.getDescriptor().getId());
-                    }
-                }
-            }
-            modelsChanged();
-        });
     }
 
     /**
@@ -438,7 +389,7 @@ final class StudioBridge {
                 o.put("name", m.getName());
                 o.put("format", m.getFormat());
                 ModelAdvisor.Entry known = ModelAdvisor.find(m.getId());
-                o.put("openSource", known != null && known.openSource);
+                if (known != null && !known.quant.isEmpty()) o.put("quant", known.quant);
                 o.put("sizeBytes", new File(m.getPath()).length());
                 o.put("memoryBytes", m.getMemoryBytes());
                 o.put("tasks", new JSONArray(m.getTasks().stream().map(Enum::name).collect(java.util.stream.Collectors.toList())));
@@ -553,17 +504,20 @@ final class StudioBridge {
             d.put("availableRamBytes", mem.availMem);
             d.put("freeStorageBytes", freeStorage);
             d.put("supported", supported);
+            boolean accelerated = !LlamaBackend.availableAccelerators().isEmpty();
+            d.put("accelerated", accelerated);
             o.put("device", d);
             JSONArray models = new JSONArray();
-            boolean privateMode = settingsPrefs().getBoolean("privateMode", false);
-            for (ModelAdvisor.Assessment a : ModelAdvisor.assess(mem.totalMem, mem.availMem, freeStorage, supported, privateMode)) {
+            java.util.Set<String> preferred = ModelAdvisor.preferredIds(accelerated);
+            for (ModelAdvisor.Assessment a : ModelAdvisor.assess(mem.totalMem, mem.availMem, freeStorage, supported, accelerated)) {
                 JSONObject m = new JSONObject();
                 m.put("id", a.entry.id);
                 m.put("name", a.entry.name);
                 m.put("sizeBytes", a.entry.sizeBytes);
                 m.put("memoryBytes", a.entry.memoryBytes());
                 m.put("blurb", a.entry.blurb);
-                m.put("openSource", a.entry.openSource);
+                m.put("quant", a.entry.quant);
+                m.put("preferred", preferred.contains(a.entry.id));
                 m.put("fit", a.fit.name().toLowerCase(Locale.ROOT).replace('_', '-'));
                 m.put("reason", a.reason);
                 m.put("installed", installed.contains(a.entry.id));
@@ -595,9 +549,8 @@ final class StudioBridge {
         boolean supported = Arrays.asList(Build.SUPPORTED_ABIS).contains("arm64-v8a")
                 || Arrays.asList(Build.SUPPORTED_ABIS).contains("x86_64");
         ModelAdvisor.Assessment assessment = null;
-        boolean privateMode = settingsPrefs().getBoolean("privateMode", false);
         for (ModelAdvisor.Assessment candidate : ModelAdvisor.assess(
-                mem.totalMem, mem.availMem, freeStorage, supported, privateMode)) {
+                mem.totalMem, mem.availMem, freeStorage, supported)) {
             if (candidate.entry.id.equals(entry.id)) {
                 assessment = candidate;
                 break;
@@ -621,6 +574,111 @@ final class StudioBridge {
     @JavascriptInterface
     public void cancelDownload() {
         downloadCancelled.set(true);
+    }
+
+    /**
+     * Deletes one model: stops any run using it, unloads it, deletes its file, and unregisters it. Returns the bytes
+     * freed. Only files in Studio's own models folder are deleted.
+     */
+    private long removeModelFiles(ModelInfo target) throws IOException {
+        String id = target.getDescriptor().getId();
+        File file = new File(target.getDescriptor().getPath());
+        if (!file.getCanonicalPath().startsWith(modelsDir.getCanonicalPath() + File.separator)) {
+            throw new IOException("Studio only deletes models it stores itself.");
+        }
+        for (Map.Entry<String, String> run : runModels.entrySet()) {
+            if (id.equals(run.getValue())) {
+                Cancellable handle = running.remove(run.getKey());
+                if (handle != null) handle.cancel();
+            }
+        }
+        ai.getModels().unloadBlocking(id);
+        long freed = file.length();
+        if (file.exists() && !file.delete()) throw new IOException("Could not delete " + file.getName() + ".");
+        new File(file.getPath() + ".partial").delete();
+        ai.getModels().removeBlocking(id);
+        return freed;
+    }
+
+    /**
+     * Deletes one downloaded or imported model. The notice says how much storage that freed. The embedding model
+     * Local intelligence is using is kept: switch to another one first.
+     */
+    @JavascriptInterface
+    public void deleteModel(String id) {
+        io.execute(() -> {
+            try {
+                ModelInfo target = null;
+                for (ModelInfo info : ai.getModels().listBlocking()) {
+                    if (info.getDescriptor().getId().equals(id)) target = info;
+                }
+                if (target == null || !"gguf".equals(target.getDescriptor().getFormat())) {
+                    notice("That model is not stored on this phone.");
+                    return;
+                }
+                if (id.equals(ai.getKnowledge().embeddingModel())) {
+                    notice("Local intelligence is using this embedding model. Switch to another one first.");
+                    return;
+                }
+                long freed = removeModelFiles(target);
+                modelsChanged();
+                notice("Deleted " + target.getDescriptor().getName() + ". Freed " + ModelAdvisor.gb(freed) + " of storage.");
+            } catch (IOException | RuntimeException e) {
+                notice("Could not delete the model: " + e.getMessage());
+            }
+        });
+    }
+
+    /**
+     * Deletes every model Studio stores (downloaded and imported) plus leftover partial downloads, and says how much
+     * storage that freed. Refuses while a download is running. The embedding model Local intelligence is using is
+     * kept; the notice says so.
+     */
+    @JavascriptInterface
+    public void deleteAllModels() {
+        if (downloadingId != null) {
+            notice("A download is in progress. Cancel it first, then delete.");
+            return;
+        }
+        io.execute(() -> {
+            String inUse = ai.getKnowledge().embeddingModel();
+            long freed = 0;
+            int count = 0;
+            String kept = null;
+            String failure = null;
+            for (ModelInfo info : ai.getModels().listBlocking()) {
+                ModelDescriptor d = info.getDescriptor();
+                if (!"gguf".equals(d.getFormat())) continue;
+                if (d.getId().equals(inUse)) {
+                    kept = d.getName();
+                    continue;
+                }
+                try {
+                    freed += removeModelFiles(info);
+                    count++;
+                } catch (IOException | RuntimeException e) {
+                    failure = e.getMessage();
+                }
+            }
+            File[] partials = modelsDir.listFiles((dir, n) -> n.endsWith(".partial"));
+            if (partials != null) {
+                for (File f : partials) {
+                    long size = f.length();
+                    if (f.delete()) freed += size;
+                }
+            }
+            modelsChanged();
+            if (count == 0 && freed == 0 && failure == null) {
+                notice(kept == null ? "There are no models to delete." : "Nothing to delete. " + kept + " is in use by Local intelligence.");
+                return;
+            }
+            StringBuilder text = new StringBuilder();
+            text.append("Deleted ").append(count).append(count == 1 ? " model" : " models")
+                    .append(". Freed ").append(ModelAdvisor.gb(freed)).append(" of storage.");
+            if (kept != null) text.append(" Kept ").append(kept).append(", which Local intelligence is using.");
+            if (failure != null) text.append(" Some files could not be deleted: ").append(failure);
+            notice(text.toString());
+        });
     }
 
     private void runDownload(ModelAdvisor.Entry entry) {
@@ -1242,19 +1300,6 @@ final class StudioBridge {
                 o.put("type", "failed");
                 o.put("category", f.getError().getCategory().name());
                 o.put("message", f.getError().getMessage());
-            } else if (event instanceof Tune2AIEvent.ToolCall) {
-                Tune2AIEvent.ToolCall c = (Tune2AIEvent.ToolCall) event;
-                o.put("type", "tool-call");
-                o.put("callId", c.getCallId());
-                o.put("name", c.getName());
-                o.put("arguments", c.getArgumentsJson());
-            } else if (event instanceof Tune2AIEvent.ToolResult) {
-                Tune2AIEvent.ToolResult r = (Tune2AIEvent.ToolResult) event;
-                o.put("type", "tool-result");
-                o.put("callId", r.getCallId());
-                o.put("name", r.getName());
-                o.put("result", r.getResultJson());
-                o.put("isError", r.isError());
             } else {
                 return;
             }

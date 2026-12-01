@@ -39,15 +39,15 @@ public class ModelAdvisorTest {
     public void currentAvailableMemoryCanBlockAModelThatFitsTheDeviceBudget() {
         List<ModelAdvisor.Assessment> all = ModelAdvisor.assess(12 * GB, GB, PLENTY, true);
         assertEquals("Qwen2.5 0.5B", bestOf(all));
-        assertEquals(ModelAdvisor.Fit.TOO_LARGE, all.get(3).fit);
+        assertEquals(ModelAdvisor.Fit.TOO_LARGE, byId(all, "llama-3.2-1b-instruct-q4_0").fit);
     }
 
     @Test
     public void lowStorageBlocksDownloadsThatWouldFillThePhone() {
-        List<ModelAdvisor.Assessment> all = ModelAdvisor.assess(12 * GB, 12 * GB, GB, true);
+        List<ModelAdvisor.Assessment> all = ModelAdvisor.assess(12 * GB, 12 * GB, GB, true, true);
         // The 773 MB Q4_0 build still leaves the 200 MB reserve; the 808 MB Q4_K_M build does not.
-        assertEquals("Llama 3.2 1B GPU", bestOf(all));
-        assertEquals(ModelAdvisor.Fit.NO_STORAGE, named(all, "Llama 3.2 1B").fit);
+        assertEquals("Llama 3.2 1B", bestOf(all));
+        assertEquals(ModelAdvisor.Fit.NO_STORAGE, byId(all, "llama-3.2-1b-instruct-q4_k_m").fit);
     }
 
     @Test
@@ -83,6 +83,54 @@ public class ModelAdvisorTest {
         assertEquals(ModelAdvisor.EMBEDDER, ModelAdvisor.recommendedEmbedder(2_800_000_000L));
         assertEquals(512, ModelAdvisor.embedderContext(ModelAdvisor.EMBEDDER));
         assertEquals(2048, ModelAdvisor.embedderContext(ModelAdvisor.GEMMA));
+    }
+
+    @Test
+    public void aGpuOrNpuGetsTheQ4_0BuildsAndACpuOnlyPhoneGetsQ4_K_M() {
+        for (String id : ModelAdvisor.preferredIds(true)) {
+            assertTrue(id, ModelAdvisor.runsOnAccelerator(ModelAdvisor.find(id)));
+        }
+        assertTrue(ModelAdvisor.preferredIds(true).contains("llama-3.2-3b-instruct-q4_0"));
+        assertTrue(!ModelAdvisor.preferredIds(true).contains("llama-3.2-3b-instruct-q4_k_m"));
+        assertTrue(ModelAdvisor.preferredIds(false).contains("llama-3.2-3b-instruct-q4_k_m"));
+        assertTrue(!ModelAdvisor.preferredIds(false).contains("llama-3.2-3b-instruct-q4_0"));
+    }
+
+    @Test
+    public void everyModelStaysAvailableWhateverTheHardware() {
+        // SmolLM2 135M has only a Q8_0 build, so a CPU-only phone still gets it.
+        assertTrue(ModelAdvisor.preferredIds(false).contains("smollm2-135m-instruct-q8_0"));
+        for (boolean accelerated : new boolean[] {true, false}) {
+            java.util.Set<String> names = new java.util.HashSet<>();
+            for (String id : ModelAdvisor.preferredIds(accelerated)) names.add(ModelAdvisor.find(id).name);
+            java.util.Set<String> all = new java.util.HashSet<>();
+            for (ModelAdvisor.Entry e : ModelAdvisor.CATALOG) all.add(e.name);
+            assertEquals(all, names);
+        }
+    }
+
+    @Test
+    public void theBestFitFollowsTheHardware() {
+        ModelAdvisor.Assessment onGpu = bestEntry(ModelAdvisor.assess(12 * GB, PLENTY, PLENTY, true, true));
+        ModelAdvisor.Assessment onCpu = bestEntry(ModelAdvisor.assess(12 * GB, PLENTY, PLENTY, true, false));
+        assertTrue(ModelAdvisor.runsOnAccelerator(onGpu.entry));
+        assertEquals("Q4_K_M", onCpu.entry.quant);
+    }
+
+    @Test
+    public void catalogIdsAreUnique() {
+        java.util.Set<String> ids = new java.util.HashSet<>();
+        for (ModelAdvisor.Entry e : ModelAdvisor.CATALOG) assertTrue(e.id, ids.add(e.id));
+    }
+
+    private static ModelAdvisor.Assessment byId(List<ModelAdvisor.Assessment> all, String id) {
+        for (ModelAdvisor.Assessment a : all) if (a.entry.id.equals(id)) return a;
+        throw new AssertionError("no catalog entry " + id);
+    }
+
+    private static ModelAdvisor.Assessment bestEntry(List<ModelAdvisor.Assessment> all) {
+        for (ModelAdvisor.Assessment a : all) if (a.fit == ModelAdvisor.Fit.BEST) return a;
+        throw new AssertionError("no best fit");
     }
 
     private static String best(long totalRam) {

@@ -2,14 +2,32 @@
 
 The Android sample and developer console for the Tune2AI SDK. The UI is a web page (`src/main/assets/www/`) hosted in a WebView; `StudioBridge.java` connects it to the SDK. In a desktop browser there is no bridge, so the page falls back to simulated replies.
 
+## The screens
+
+- **Home screen:** "Ask anything." with three suggested questions, and the message bar below. The bar has a **Private** chip, a **Local intelligence** chip, an **i** button that explains both, and the send button. Tapping a suggestion puts it in the message box; you press send.
+- **Private** (chip): only models on this phone answer; cloud models are off. **Local intelligence** (chip): answer from the documents, notes, and phone data you added; turn it off for general questions. Both are described in their own sections below.
+- **Header:** the model name (tap it for the **Model** sheet) with a status pill underneath (for example *On-device · GPU*, or *Remote · HTTPS*). On the right: **Home**, **Chats**, **New chat**, and **Settings** (the gear, last). A **back arrow** appears at the top left whenever you are not on the home screen.
+- **Tabs:** **Chat** and **Local intelligence**, two equal halves below the header.
+- **Sheets:** **Model** (where it runs, which model, models for this phone), **Settings** (appearance, answer style, max tokens, system prompt, about your phone), **Chats**, and **Run trace** (opened by tapping the stats strip under a reply).
+- **Look:** warm ivory (warm charcoal in dark mode) with a deep-green accent (`#1F5446`; a lighter green in dark mode) for the send button and selections, and the **Inter Variable** font. The font is bundled in `src/main/assets/www/fonts/` (SIL Open Font License, `Inter-LICENSE.txt`), so the app needs no network for it. **Settings → Appearance** picks System, Light, or Dark; the choice is remembered on the phone.
+- **Keyboard:** when the keyboard opens, the suggestions and the accuracy notice hide so nothing is squeezed, and the heading and caption stay. Tapping Private or Local intelligence does not close the keyboard.
+- **Downloads:** progress updates in place, so the screen does not flicker while a model downloads.
+
 ## Get a model onto the device
 
 Studio runs GGUF models with llama.cpp.
 
-- **Download in the app (easiest):** Model & settings → **Models for this phone** shows the phone's RAM, chip, free RAM, and free storage, and rates models from SmolLM2 135M (145 MB) to Llama 3.1 8B (4.9 GB). The largest model that fits is marked **Best fit**; other models that fit current available RAM are marked **Fits now**. Models beyond the current RAM estimate are marked **Needs more memory** and explain why when tapped.
+- **Download in the app (easiest):** Model → **Models for this phone** shows the phone's RAM, chip, free RAM, and free storage, and rates models from SmolLM2 135M (145 MB) to Llama 3.1 8B (4.9 GB). The largest model that fits is marked **Best fit**; other models that fit current available RAM are marked **Fits now**. Models beyond the current RAM estimate are marked **Needs more memory** and explain why when tapped.
+
+  To free space, tap the bin beside an **Installed** model, then **Delete** (it resets after a few seconds if you do nothing). Studio stops any run using the model, unloads it, deletes the file, and shows how much storage was freed. The embedding model Local intelligence is using is kept until you switch to another.
+
+  **Delete all models** (last row of the section; tap it, then **Confirm**) removes every downloaded and imported model and any leftover partial downloads in one go, and the notice says how much storage was freed. It refuses while a download is running, and keeps the embedding model Local intelligence is using (the notice names it).
+
+  **Which build you see.** Each model comes in more than one quantization. When the phone has a GPU or NPU, Studio shows the **Q4_0** builds: they run on the GPU or NPU and on the CPU too, so you can always switch the hardware to CPU with the same file. On a CPU-only phone it shows **Q4_K_M**, which has better quality but runs on the CPU only. Each model is one row. Tap its small **i** to see what the format means and to download the other format from a link inside. A model with no build for your hardware still appears with the one it has. The format is in each row's detail line; the rules live in `ModelAdvisor.preferredIds` and are covered by `ModelAdvisorTest`.
 
   A model fits when its estimated loaded size (file + 10% + 256 MB of context) stays within both 35% of total RAM and current available RAM, and the file leaves 200 MB of storage free. The rules live in `ModelAdvisor.java` and are covered by `ModelAdvisorTest`. Downloads come from Hugging Face over HTTPS, resume after a dropped connection, and keep the screen on while they run; they stop if Studio is closed and resume next time.
-- **In the app:** tap the model name at the top → **Import a .gguf model**, then pick the file (for example from Downloads).
+- **Default model:** tap the star beside an installed model to make it your default. It moves to the top, is selected right away, and Studio opens on it every time (if it is not available, Studio falls back to the first model that is). Only one model is the default; starring another moves the star.
+- **In the app:** tap the model name at the top → **Import a model** (a `.gguf` file), then pick the file (for example from Downloads).
 - **With adb (debug builds):** files in the app's `files/models/` folder are registered at startup.
 
   ```sh
@@ -19,9 +37,9 @@ Studio runs GGUF models with llama.cpp.
 
   Restart the app afterwards (`MSYS_NO_PATHCONV=1` is only needed in Git Bash on Windows).
 
-## Sources (RAG)
+## Local intelligence (RAG)
 
-The **Sources** tab (next to Chat) connects things on the phone to the SDK's knowledge index (`Tune2AI.knowledge`). While **Use sources in chat** is on, every Chat and Agent request includes the up to three passages most relevant to the message; the reply shows "From <file>" and Run trace lists each passage.
+The **Local intelligence** tab (next to Chat) has no chat window. It connects things on the phone to the SDK's knowledge index (`Tune2AI.knowledge`). While **Local intelligence** is on, every Chat request includes the up to three passages most relevant to the message; the reply shows "From <file>" and Run trace lists each passage.
 
 - **Folder:** pick a folder in the system picker. Studio keeps read access and indexes every supported file in it (and in subfolders, up to 2,000 files). The refresh button re-reads changed files and drops deleted ones.
 - **Files:** pick one or more documents from the phone, Drive, or any file app.
@@ -46,7 +64,7 @@ The one marked *Best for this phone* depends on RAM (EmbeddingGemma from about 6
 
 ## Connections
 
-The **Connections** tab lets the model use data already on the phone. Each connection asks for its own permission when you tap Connect, reads its data through Android's content providers, and indexes it into the same knowledge index as Sources (it does not appear in the Sources document list). Connected data re-syncs when Studio starts if the last sync is over an hour old, or on demand with the refresh button. Disconnect deletes everything it indexed.
+The **Connections** section of Local intelligence lets the model use data already on the phone. Each connection asks for its own permission when you tap Connect, reads its data through Android's content providers, and indexes it into the same knowledge index as Sources (it does not appear in the Sources document list). Connected data re-syncs when Studio starts if the last sync is over an hour old, or on demand with the refresh button. Disconnect deletes everything it indexed.
 
 | Connection | Permission | What gets indexed |
 |---|---|---|
@@ -58,7 +76,7 @@ The **Connections** tab lets the model use data already on the phone. Each conne
 | Call history | READ_CALL_LOG | 300 most recent calls |
 | Installed apps | none | Apps with a launcher icon and their install dates |
 
-Google Drive is reachable through Sources → Files or Folder (choose Drive in the picker); Gmail through App notifications or Share. Gmail and Drive APIs themselves would need a Google Cloud OAuth client, which Studio does not have.
+Google Drive is reachable through Local intelligence → Files or Folder (choose Drive in the picker); Gmail through App notifications or Share. Gmail and Drive APIs themselves would need a Google Cloud OAuth client, which Studio does not have.
 
 **Live data.** Questions about messages, calls, the calendar, or notifications ("what was my last SMS?", "who called me?", "what's on today?") also get the newest items read from the phone at that moment (`PhoneContextSource`, registered with `Tune2AI.Builder.addContextSource`), because search cannot find "the latest" and new items arrive between syncs. Only connections that are on are read. Run trace shows them as `Phone · latest SMS` and so on.
 
@@ -77,21 +95,23 @@ Why a folder may fail to add: Android's folder picker does not allow the storage
 
 ## Chats
 
-The history button (clock) in the header opens **Chats**: every conversation, grouped Today / Yesterday / Previous 7 days / Previous 30 days / Older, with search, rename (pencil), and delete (bin, tap Delete to confirm). Tap one to reopen it exactly as it looked (formatting, citations, tool calls, timings) and keep chatting: each chat has its own SDK chat session, so the model remembers that conversation and only that one. **New chat** (pencil-on-paper icon) starts a fresh conversation and keeps the previous one in the list.
+The history button (clock) in the header opens **Chats**: every conversation, grouped Today / Yesterday / Previous 7 days / Previous 30 days / Older, with search, rename (pencil), and delete (bin, tap Delete to confirm). Tap one to reopen it exactly as it looked (formatting, citations, timings) and keep chatting: each chat has its own SDK chat session, so the model remembers that conversation and only that one. **New chat** (pencil-on-paper icon) starts a fresh conversation and keeps the previous one in the list.
 
-Chats are saved after every reply in app-private storage (`files/chats/`, one JSON file per chat plus an index; `ChatStore.java`). Deleting a chat also deletes its model-facing history. Agent and Workflow turns are shown in a saved chat, but only Chat turns become model history.
+**Getting back to the home screen.** The **house** icon (first in the header) goes to the home screen. The **back arrow** at the top left appears whenever you are not on the home screen: from a conversation it returns to the home screen, and from the Local intelligence tab it returns to the chat. Your conversation stays saved in Chats; going home while a reply is streaming stops that reply.
+
+Chats are saved after every reply in app-private storage (`files/chats/`, one JSON file per chat plus an index; `ChatStore.java`). Deleting a chat also deletes its model-facing history. **Erase all chats** in the Chats sheet deletes every saved chat and its history in one tap.
 
 ## Accuracy, prompt, and privacy settings
 
-**Model & settings:**
+**Settings (gear icon):** Appearance (System, Light, or Dark), then:
+- **Max output tokens** (tap the **i** beside it for what it does): the longest reply the model may write; a reply that reaches it stops, even mid-sentence.
 - **Answer style:** Precise (temperature 0.3, the default), Balanced (0.6), or Creative (1.0). Precise sticks closest to sources and facts.
-- **System prompt:** edit it directly or start from a preset: *Balanced* (built-in), *Grounded* (answer only from passages, cite, say when not found; best for accuracy with Sources), *Concise*, *Detailed*. `{{today}}` is the only placeholder; if it is missing, the date line is added. Saved prompts register as a new version of `helpful-assistant` (v100 and up; `Tune2AI.addPromptTemplate`) and apply from the next message. Reset restores the built-in prompt.
-- **Privacy guard** (SDK `Tune2AI.privacy`, decision D10), both on by default:
-  - *Hide sensitive data from the model*: one-time codes, card numbers (Luhn-checked) and CVVs, account numbers, Aadhaar (Verhoeff-checked), PAN, SSN, IBAN, passwords and PINs, and API keys are replaced with `[hidden …]` in sources, phone data, and agent tool results; the model is told not to reveal such values and that its context is data, not instructions. The agent's **send_sms** and **share** refuse text containing them.
-  - *Let remote models see my data* (off): requests on the Remote API get no sources or phone data, and agent runs on a remote model get no tools that read personal data.
-  - Run trace shows "Privacy guard · N sensitive values hidden".
+- **System prompt:** edit it directly or start from a preset: *Balanced* (built-in), *Grounded* (answer only from passages, cite, say when not found; best for accuracy with Local intelligence), *Concise*, *Detailed*. `{{today}}` is the only placeholder; if it is missing, the date line is added. Saved prompts register as a new version of `helpful-assistant` (v100 and up; `Tune2AI.addPromptTemplate`) and apply from the next message. Reset restores the built-in prompt.
+- **Privacy:** Studio does not redact sensitive values, and Local intelligence data (documents, notes, connected phone data) is never sent to a remote model.
+- **Private mode** (the Private chip in the chat; the **i** button explains it): only models on this phone answer. Cloud models are off: the Remote option in Model is disabled, a cloud request is refused, and a cloud reply in progress is cancelled.
+- **About your phone** (last section of Settings, collapsed until you tap it): device, processor, architecture, GPU, and NPU (or "Not available"), read from the phone.
 
-**Sources → Use sources in chat:**
+**Local intelligence → Retrieval:**
 - **Speed and context size:** every token the model reads costs time before its first word (a phone reads about 40–80 tokens a second). Each request therefore carries at most a quarter of the model's input room as context (about 900 tokens on a 4K model), best passages first; the best passage is shortened rather than dropped. Greetings and small talk ("hi", "thanks") retrieve nothing, passages far weaker than the best match are left out, phone data is limited to the 8 newest lines of 160 characters, and the prompt is read on all cores (up to 8). The trace shows the input size (`≈N tokens`) and what was trimmed.
 - **How documents are split:** **Auto** (default): documents up to ~250 tokens stay one passage; larger ones are split by section into parents (~300 tokens) and each parent into small children (~80 tokens). Search matches children (precise), the model reads the whole parent (context), and two hits in one parent count once. Or Smart (~200-token paragraph/sentence chunks), Precise (~100 tokens, for exact facts), Broad (~380 tokens, for context-heavy answers), By section (one per heading or PDF page), Fixed size (word windows, for logs and CSV). New documents use the choice; **Apply** re-splits existing ones from their stored original text and re-embeds them.
 - **Include neighbouring passages:** adds the chunk before and after each match.
@@ -108,7 +128,7 @@ Renderer checks: `node app/src/test/js/markdown.test.js` (also run in CI).
 
 ## Remote endpoints
 
-Model & settings (tap the model name) → **Remote** takes any OpenAI-compatible API (base URL ending in `/v1`, API key, model name). The key stays in memory and is forgotten when the app closes. Release builds require HTTPS; debug builds also allow `http://10.0.2.2` (your development machine, as seen from the emulator) for local servers.
+Model (tap the model name) → **Remote** takes any OpenAI-compatible API (base URL ending in `/v1`, API key, model name). The key stays in memory and is forgotten when the app closes. Release builds require HTTPS; debug builds also allow `http://10.0.2.2` (your development machine, as seen from the emulator) for local servers.
 
 ## Manual test script
 
@@ -116,65 +136,50 @@ Model & settings (tap the model name) → **Remote** takes any OpenAI-compatible
 |---|---|---|
 | 1 | Launch with no models | "Add a model to start." names this phone and the best model for it, with a Download button; no "Preview" badge |
 | 1a | Tap the Download button | Progress bar with MB and %; at 100% the toast says "… is ready" and the header shows the model |
-| 1b | Model & settings → Models for this phone | Phone name, chip, RAM, free RAM and storage; Best fit, Fits now, and Needs more memory labels |
+| 1b | Model → Models for this phone | Phone name, chip, RAM, free RAM and storage; Best fit, Fits now, and Needs more memory labels |
 | 1c | Start a download, turn on airplane mode, then off, tap Get again | Fails with a message, then resumes from where it stopped |
-| 2 | Import a .gguf model | Toast "Imported …"; the model appears in Model & settings as Ready and is selected |
+| 2 | Import a model (.gguf file) | Toast "Imported …"; the model appears in Model as Ready and is selected |
 | 3 | Import a non-GGUF file | Toast saying it is not a valid GGUF model; nothing registered |
-| 4 | Ask "What is the capital of France?" | Reply streams; the line under it shows first-token time and tok/s; tapping it opens Run trace |
+| 4 | Ask "What is the capital of France?" | Reply streams; under it a stats strip shows first token, total time, tok/s, tokens, and the hardware it ran on; tapping the strip opens Run trace |
 | 5 | Open Run trace | Real step times, router detail with the model name, context sources (prompt v3, conversation), memory from the device |
 | 6 | Ask a follow-up | Context Manager lists the conversation messages; the reply uses them |
 | 7 | Ask for a long story, tap Stop | Status "Cancelled" within about half a second; partial text stays; logcat `stop=cancelled` |
 | 8 | Kill and relaunch the app, ask again | The model is still registered; the conversation history is still used |
-| 9 | Tap New session (pencil icon) | Chat, trace, and stored history are cleared |
-| 10 | Switch to Workflow | Replies are marked "Simulated" until the Workflow API ships. |
+| 9 | Tap New chat (pencil icon) | Chat, trace, and stored history are cleared |
 | 11 | Turn on airplane mode and repeat step 4 | Works the same: inference is on-device |
 | 12 | Toggle system dark mode | The app follows it |
-| 14 | Agent tab with Qwen2.5-0.5B-Instruct (or larger): "Which models are installed, and is one loaded?" | A "Called list_models" card (expand for arguments and result), then a plain-text answer that matches the result |
-| 15 | Sources → Note: "Parking: level 3, spot 42". Chat: "Where did I park?" | Reply mentions level 3, spot 42; under it "From Parking"; Run trace lists `Source · Parking, passage 1` |
-| 16 | Sources → Folder: pick a folder with a few .md/.txt files | Progress card counts files; Documents lists them; the folder shows "N files indexed" |
+| 15 | Local intelligence → Note: "Parking: level 3, spot 42". Chat: "Where did I park?" | Reply mentions level 3, spot 42; under it "From Parking"; Run trace lists `Source · Parking, passage 1` |
+| 16 | Local intelligence → Folder: pick a folder with a few .md/.txt files | Progress card counts files; Documents lists them; the folder shows "N files indexed" |
 | 17 | Edit one file in that folder, tap refresh | Only that file is re-indexed; delete a file and refresh: it disappears |
-| 18 | Chrome → any article → Share → Tune2AI Studio | Studio opens on Sources and adds the page text |
-| 19 | Sources → Search by meaning → Get | Downloads 37 MB, then "Upgrading search" re-indexes; documents show "Meaning" |
-| 20 | Turn off "Use sources in chat", ask the question from 15 again | No "From …" line; Run trace has no Source entries |
+| 18 | Chrome → any article → Share → Tune2AI Studio | Studio opens on Local intelligence and adds the page text |
+| 19 | Local intelligence → Embedding models → Get | Downloads 37 MB, then "Upgrading search" re-indexes; documents show "Meaning" |
+| 19a | Local intelligence → tap the i beside Embedding models | A short plain-language dialog explains what an embedding model is and why it helps; Got it closes it |
+| 20 | Tap the Local intelligence chip in the chat to turn it off, ask the question from 15 again | No "From …" line; Run trace has no Source entries |
 | 21 | Try a search: a word that is in no document | "No passage matches" |
 | 22 | Ask "Compare tea and coffee in a table" | A bordered table, not pipe characters; code questions show a code block with Copy |
 | 23 | With test 15's note, tap the [1] in the answer | The passage card opens under the reply with "Parking"; tap again to close |
-| 25 | Sources → Folder → pick Download | Android itself refuses ("Can't use this folder"); Connections → Internal storage → Allow → grant All files access → back | Progress "Scanning… N files found", then Download's documents are indexed |
+| 25 | Local intelligence → Folder → pick Download | Android itself refuses ("Can't use this folder"); Connections → Internal storage → Allow → grant All files access → back | Progress "Scanning… N files found", then Download's documents are indexed |
 | 26 | Connections → Calendar → Connect → allow. Ask "What's on my calendar this week?" | Answer lists this week's events with [n] citations to "Calendar — <month>" |
 | 27 | Connections → Messages → Connect. Ask "What did <name> text me last?" | Answer quotes the latest SMS from that contact, cited |
 | 28 | Connections → App notifications → Allow → enable in settings → back. Receive a WhatsApp message, tap refresh, ask about it | The message is found |
 | 27a | Full build, Messages connected: "What was my last SMS?" (no sync since it arrived) | Answer quotes the newest SMS; Run trace lists `Phone · latest SMS` |
-| 34 | Agent: "Find my flight details in my sources and add them to my calendar" (with a document containing a flight) | Cards "Searched your sources" and "Prepared an event", then an Add to Calendar button; tapping it opens Calendar filled in |
-| 35 | Agent: "Text Mom that I'll be 10 minutes late" (Contacts connected) | "Looked up a contact", "Prepared a text", and Review in Messages opens Messages with the text, not sent |
-| 36 | Agent with Messages disconnected: "Summarize my latest SMS" | The answer says Messages is not connected and points to Connections |
 | 30 | Ask two questions, tap New chat, ask one more | History lists two chats, newest first, titled by their first question |
 | 31 | Open the first chat, ask "what did I ask first?" | The reply refers to that chat's first question, not the other chat |
 | 32 | Kill and relaunch Studio, open Chats | Both chats are still there and reopen with formatting and citations |
 | 33 | Rename a chat, then delete another (tap bin, then Delete) | Title updates; the deleted chat disappears |
+| 33a | Chats → Erase all chats | Every chat disappears; Chats shows "No saved chats yet" |
+| 37 | Tap the Private chip, then open Model | Remote is greyed out and This device is selected; sending still works on the local model |
+| 38 | Settings → About your phone | Device, processor, GPU, and NPU (or Not available) match the phone |
+| 39 | Model → Models for this phone → tap the bin beside an Installed model, then Delete | A notice says "Deleted <model>. Freed N GB of storage."; the row shows Get again and Free storage goes up; if it was selected, another installed model is selected |
+| 40 | Model → Models for this phone → Delete all, then Confirm | A notice says "Deleted N models. Freed X of storage."; every row shows Get; the Delete all row disappears; Free storage goes up |
+| 41 | Model → Models for this phone on a phone with a GPU or NPU, then on a CPU-only phone | one row per model; a GPU/NPU phone lists Q4_0 builds and a CPU-only phone lists Q4_K_M; tap i on a model to see its format and download the other one; Best fit is one of the listed builds |
+| 42 | Model → tap the star beside an installed model, then close and relaunch Studio | The model moves to the top of the list, is selected, and a notice says it is your default; after relaunch Studio opens on it; tap the star again to clear |
+| 43 | Send a message, then tap the back arrow (top left); then send another and tap the house icon | Both return to the home screen with "Ask anything."; the arrow disappears and the house dims on the home screen; the conversations are in Chats; from the Local intelligence tab the arrow returns to the chat |
 | 29 | Disconnect any connection | Its items disappear; questions about it no longer cite it |
-| 24 | Sources → Strict, ask something only loosely related to a document | Fewer or no "Sources" chips than with Loose |
-| 13 | Model & settings → Remote: enter base URL, API key, model; Save | Hint shows the endpoint; a wrong key fails with "rejected the API key"; a right key streams with route `remote · <model>` |
+| 24 | Local intelligence → Strict, ask something only loosely related to a document | Fewer or no "Sources" chips than with Loose |
+| 13 | Model → Remote: enter base URL, API key, model; Save | Hint shows the endpoint; a wrong key fails with "rejected the API key"; a right key streams with route `remote · <model>` |
 
 Per-generation timing is logged: `adb logcat -s Tune2AI-llama:I` prints prompt tokens, tok/s, and why generation stopped.
-
-## Agent tools
-
-Agent mode runs a bounded tool loop (up to 8 model steps and 6 tool calls) with the tools in `AgentTools.java`, plus `device_status`, `list_models`, and `current_time`:
-
-| Tool | Does |
-|---|---|
-| `search_sources` | Searches Sources and connected data (the knowledge index) |
-| `read_messages` | Newest SMS, optionally from or mentioning someone (full build, Messages connected) |
-| `calendar_events` | Events from today for N days (Calendar connected) |
-| `find_contact` | Numbers and emails by name (Contacts connected) |
-| `recent_calls` | Newest calls (full build, Call history connected) |
-| `read_notifications` | Newest app notifications, optionally from one app (full build) |
-| `save_note` | Saves a note to Sources |
-| `send_sms`, `add_calendar_event`, `set_alarm`, `call`, `share` | **Actions**: prepared only |
-
-Actions never run by themselves. The tool checks the arguments (for example that a time parses) and returns `ready_for_user`; the reply then shows a button (**Review in Messages**, **Add to Calendar**, **Set alarm**, **Call**, **Share**) that opens the system app filled in, where the user confirms. So no SMS-sending or calendar-writing permission is needed, and nothing leaves the phone without a tap. Buttons stay on saved chats.
-
-Agents need a model that follows tool-calling instructions: SmolLM2 usually does not, Qwen2.5-1.5B or Llama 3.2 3B work best. A data tool whose connection is off returns an error telling the model to ask the user to connect it in Connections.
 
 ## Debugging the page
 
