@@ -86,7 +86,7 @@ class RemoteBackend @JvmOverloads constructor(
     override suspend fun load(model: ModelDescriptor): LoadedModel = withContext(Dispatchers.IO) {
         val selectedProvider = provider()
         if (selectedProvider == "anthropic" || selectedProvider == "gemini") return@withContext RemoteModel(model)
-        val conn = open("GET", "/models", selectedProvider)
+        val conn = open("GET", "/models", selectedProvider = selectedProvider)
         try {
             checkStatus(conn, model)
             val ids = Json.parseToJsonElement(conn.inputStream.bufferedReader().readText())
