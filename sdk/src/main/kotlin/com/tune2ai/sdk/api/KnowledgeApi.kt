@@ -146,6 +146,14 @@ class KnowledgeApi internal constructor(
     fun addBlocking(id: String, name: String, text: String, metadata: Map<String, String>): KnowledgeSource =
         runBlocking { add(id, name, text, metadata) }
 
+    /** Changes a document's metadata only: nothing is re-split or re-embedded. Returns false if it is not there. */
+    suspend fun updateMetadata(id: String, metadata: Map<String, String>): Boolean {
+        ready.await()
+        return engine.updateMetadata(id, metadata)
+    }
+
+    fun updateMetadataBlocking(id: String, metadata: Map<String, String>): Boolean = runBlocking { updateMetadata(id, metadata) }
+
     fun removeBlocking(id: String): Boolean = runBlocking { remove(id) }
 
     fun sourcesBlocking(): List<KnowledgeSource> = runBlocking { sources() }

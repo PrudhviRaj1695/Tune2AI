@@ -96,6 +96,13 @@ class RagEngine(
         return stale.size
     }
 
+    /** Replaces a source's metadata without re-chunking or re-embedding it (e.g. a file whose content did not change). */
+    suspend fun updateMetadata(id: String, metadata: Map<String, String>): Boolean {
+        val source = sources().firstOrNull { it.id == id } ?: return false
+        putSource(source.copy(metadata = metadata))
+        return true
+    }
+
     suspend fun delete(id: String): Boolean {
         val removed = index.remove(id)
         storage.delete(TEXTS, VectorIndex.keyOf(id))

@@ -669,11 +669,20 @@ function renderKnowledge() {
       <span class="row-icon">${svgIcon(KIND_ICON[src.kind] || "i-file")}</span>
       <span class="model-text">
         <strong>${escapeHtml(src.name)}</strong>
-        <small>${escapeHtml([src.path && src.path !== src.name ? src.path : null, `${src.chunks} passage${src.chunks === 1 ? "" : "s"}`, ago(src.addedAt)].filter(Boolean).join(" · "))}</small>
+        <small>${escapeHtml([src.path && src.path !== src.name ? src.path : null, sourceFormat(src), `${src.chunks} passage${src.chunks === 1 ? "" : "s"}`, Number(src.version) > 1 ? `version ${src.version}` : null, ago(src.addedAt)].filter(Boolean).join(" · "))}</small>
+        ${src.status === "partial" ? `<small class="source-warning">Only partly read: ${escapeHtml(String(src.warnings || "").split("\n")[0])}</small>` : ""}
       </span>
       ${src.smart ? '<span class="chip">Meaning</span>' : ""}
       ${src.inFolder ? "" : `<button class="icon-button small" type="button" data-remove-source="${escapeHtml(src.id)}" aria-label="Remove ${escapeHtml(src.name)}">${svgIcon("i-close")}</button>`}
     </div>`).join("") : `<p class="empty-row">Nothing here yet. Connected documents appear here.</p>`;
+}
+
+/* "Excel workbook, 3 sheets", from what the parser recorded about the file. */
+function sourceFormat(src) {
+  if (!src.format || src.format === "Text") return null;
+  const unit = { "Excel workbook": "sheet", "PowerPoint deck": "slide", PDF: "page" }[src.format];
+  const n = Number(src.units);
+  return unit && n > 0 ? `${src.format}, ${n} ${unit}${n === 1 ? "" : "s"}` : src.format;
 }
 
 /* Preview only: pretend to index something. */

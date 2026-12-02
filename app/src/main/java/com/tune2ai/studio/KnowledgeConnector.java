@@ -12,6 +12,10 @@ import android.provider.OpenableColumns;
 import com.tune2ai.sdk.api.KnowledgeApi;
 import com.tune2ai.sdk.api.KnowledgeSource;
 
+import com.tune2ai.sdk.services.ingest.DocumentParsers;
+import com.tune2ai.sdk.services.ingest.ParseException;
+import com.tune2ai.sdk.services.ingest.ParseLimits;
+import com.tune2ai.sdk.services.ingest.ParsedDocument;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -23,8 +27,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipInputStream;
 
 /**
  * Connects things on the phone to the SDK's knowledge index: folders and files picked through the
@@ -47,7 +49,15 @@ final class KnowledgeConnector {
         int skipped;
         int failed;
         int pdfSkipped;
+        /** Files indexed only in part (cut at a limit, or with unreadable pages). */
+        int warnings;
+        /** Why files were skipped or only partly read, as "name: reason"; the first few. */
+        final List<String> notes = new ArrayList<>();
         String lastError;
+
+        void note(String message) {
+            if (notes.size() < 8) notes.add(message);
+        }
 
         void add(Summary other) {
             added += other.added;
@@ -55,6 +65,8 @@ final class KnowledgeConnector {
             skipped += other.skipped;
             failed += other.failed;
             pdfSkipped += other.pdfSkipped;
+            warnings += other.warnings;
+            for (String n : other.notes) note(n);
             if (other.lastError != null) lastError = other.lastError;
         }
     }
@@ -66,15 +78,19 @@ final class KnowledgeConnector {
     private static final int MAX_PDF_PAGES = 300;
 
     static final long MAX_FILE_BYTES = 4L * 1024 * 1024;
+    /** Office files are zipped XML, so they are allowed to be larger than plain text. */
+    static final long OFFICE_MAX_BYTES = 25L * 1024 * 1024;
+    private static final long UNPACKED_PART_BYTES = 48L * 1024 * 1024;
+    private static final DocumentParsers PARSERS = new DocumentParsers();
     static final int MAX_CHARS = 400_000; // about 500 chunks; keeps one file's indexing under a minute
     private static final int MAX_FILES_PER_FOLDER = 2_000;
     private static final String PREFS = "knowledge";
     private static final String FOLDERS = "folders";
 
     private static final Set<String> TEXT_EXTENSIONS = new HashSet<>(java.util.Arrays.asList(
-            "txt", "md", "markdown", "csv", "tsv", "json", "xml", "html", "htm", "log", "yaml", "yml", "ini", "conf",
+            "txt", "md", "markdown", "json", "log", "yaml", "yml", "ini", "conf",
             "cfg", "toml", "rst", "tex", "srt", "vtt", "java", "kt", "kts", "py", "js", "ts", "tsx", "jsx", "c", "h",
-            "cpp", "hpp", "cs", "go", "rs", "swift", "rb", "php", "sh", "sql", "gradle", "properties", "docx"));
+            "cpp", "hpp", "cs", "go", "rs", "swift", "rb", "php", "sh", "sql", "gradle", "properties"));
 
     private final Context context;
     private final KnowledgeApi knowledge;
@@ -179,7 +195,7 @@ final class KnowledgeConnector {
             meta.put("modified", String.valueOf(doc.modified));
             meta.put("kind", "file");
             if (connector != null) meta.put("connector", connector);
-            index(doc.uri, doc.name, doc.mime, doc.size, meta, summary);
+            index(doc.uri, doc.name, doc.mime, doc.size, meta, summary, old);
         }
         for (String id : existing.keySet()) {
             if (!seen.contains(id)) knowledge.removeBlocking(id); // deleted since the last sync
@@ -291,7 +307,7 @@ final class KnowledgeConnector {
             }
             Map<String, String> meta = new HashMap<>();
             meta.put("kind", kind);
-            index(uri, name, resolver.getType(uri), size(uri), meta, summary);
+            index(uri, name, resolver.getType(uri), size(uri), meta, summary, existingSource(uri.toString()));
         }
         progress.update(uris.size(), uris.size(), "");
         return summary;
@@ -305,26 +321,69 @@ final class KnowledgeConnector {
         return knowledge.addBlocking(kind + ":" + System.currentTimeMillis(), name, text, meta);
     }
 
-    private void index(Uri uri, String name, String mime, long size, Map<String, String> meta, Summary summary) {
+    private KnowledgeSource existingSource(String id) {
+        for (KnowledgeSource s : knowledge.sourcesBlocking()) if (id.equals(s.getId())) return s;
+        return null;
+    }
+
+    /**
+     * Reads one file into the index and records what happened to it: a checksum of its bytes (a file that was only
+     * touched, or copied, is not re-indexed), a version that goes up each time its content changes, its format and
+     * number of pages/sheets/slides, and a status. A file read only in part says so, here and in the Sources list.
+     */
+    private void index(Uri uri, String name, String mime, long size, Map<String, String> meta, Summary summary, KnowledgeSource old) {
         String ext = extension(name);
         if ("pdf".equals(ext) && !pdfSupported()) {
             summary.pdfSkipped++;
             return;
         }
-        if (!supported(name, mime) || (size > MAX_FILE_BYTES && !"pdf".equals(ext)) || size > 4 * MAX_FILE_BYTES) {
+        if (!supported(name, mime)) {
             summary.skipped++;
             return;
         }
+        long limit = "pdf".equals(ext) ? 4 * MAX_FILE_BYTES : PARSERS.supports(ext) ? OFFICE_MAX_BYTES : MAX_FILE_BYTES;
+        if (size > limit) {
+            summary.skipped++;
+            summary.note(name + ": larger than " + (limit / (1024 * 1024)) + " MB, not indexed");
+            return;
+        }
         try {
-            String text = extractText(uri, ext);
-            if (text.trim().isEmpty()) {
+            String checksum = checksum(uri);
+            if (old != null && checksum.equals(old.getMetadata().get("checksum"))) {
+                Map<String, String> kept = new HashMap<>(old.getMetadata());
+                if (meta.containsKey("modified")) kept.put("modified", meta.get("modified"));
+                knowledge.updateMetadataBlocking(old.getId(), kept);
+                summary.unchanged++;
+                return;
+            }
+            Extracted ex = extract(uri, ext);
+            if (ex.text.trim().isEmpty()) {
                 summary.skipped++;
+                summary.note(name + ": " + (ex.warnings.isEmpty() ? "no readable text" : ex.warnings.get(0)));
                 return;
             }
             meta.put("bytes", String.valueOf(size));
             if (mime != null) meta.put("mime", mime);
-            knowledge.addBlocking(uri.toString(), name, text, meta);
+            meta.put("checksum", checksum);
+            meta.put("format", ex.format);
+            if (ex.units > 0) meta.put("units", String.valueOf(ex.units));
+            int version = 1;
+            if (old != null) {
+                try {
+                    version = Integer.parseInt(old.getMetadata().getOrDefault("version", "1")) + 1;
+                } catch (NumberFormatException ignored) {
+                    version = 2;
+                }
+            }
+            meta.put("version", String.valueOf(version));
+            meta.put("status", ex.warnings.isEmpty() ? "indexed" : "partial");
+            if (!ex.warnings.isEmpty()) meta.put("warnings", String.join("\n", ex.warnings));
+            knowledge.addBlocking(uri.toString(), name, ex.text, meta);
             summary.added++;
+            if (!ex.warnings.isEmpty()) {
+                summary.warnings++;
+                summary.note(name + ": " + ex.warnings.get(0));
+            }
         } catch (IOException | RuntimeException e) {
             summary.failed++;
             summary.lastError = name + ": " + e.getMessage();
@@ -333,73 +392,114 @@ final class KnowledgeConnector {
 
     static boolean supported(String name, String mime) {
         String ext = extension(name);
-        return TEXT_EXTENSIONS.contains(ext) || "pdf".equals(ext) || (mime != null && mime.startsWith("text/"));
+        return TEXT_EXTENSIONS.contains(ext) || "pdf".equals(ext) || PARSERS.supports(ext) || (mime != null && mime.startsWith("text/"));
     }
 
-    /** Plain text from a document: UTF-8 as-is, HTML/XML without tags, DOCX from its document.xml, PDF per page. */
-    String extractText(Uri uri, String ext) throws IOException {
-        if ("docx".equals(ext)) return docxText(uri);
-        if ("pdf".equals(ext)) return pdfText(uri);
-        String raw = readUtf8(uri);
-        if (ext.equals("html") || ext.equals("htm") || ext.equals("xml")) raw = stripTags(raw);
-        return raw.length() > MAX_CHARS ? raw.substring(0, MAX_CHARS) : raw;
+    /** What reading a file produced. */
+    static final class Extracted {
+        String text = "";
+        String format = "Text";
+        int units;
+        final List<String> warnings = new ArrayList<>();
     }
 
-    private String readUtf8(Uri uri) throws IOException {
+    /** Text of a document with its structure: Office files and tables through the SDK parsers, PDFs per page. */
+    Extracted extract(Uri uri, String ext) throws IOException {
+        Extracted ex = new Extracted();
+        if ("pdf".equals(ext)) {
+            pdfText(uri, ex);
+        } else if (PARSERS.supports(ext)) {
+            try {
+                ParsedDocument doc = PARSERS.parse(ext, readBytes(uri, OFFICE_MAX_BYTES), new ParseLimits(MAX_CHARS, UNPACKED_PART_BYTES));
+                ex.text = doc.getText();
+                ex.format = doc.getFormat();
+                ex.units = doc.getUnits();
+                ex.warnings.addAll(doc.getWarnings());
+            } catch (ParseException e) {
+                throw new IOException(e.getMessage(), e);
+            }
+        } else {
+            byte[] bytes = readBytes(uri, MAX_FILE_BYTES);
+            String raw = new String(bytes, StandardCharsets.UTF_8);
+            if (raw.length() > MAX_CHARS) {
+                raw = raw.substring(0, MAX_CHARS);
+                ex.warnings.add(ParsedDocument.TRUNCATED + " " + MAX_CHARS + " characters were indexed; the rest of this file was left out.");
+            }
+            ex.text = raw;
+        }
+        return ex;
+    }
+
+    /** The whole file, or an IOException when it is longer than [max]. */
+    private byte[] readBytes(Uri uri, long max) throws IOException {
         try (InputStream in = context.getContentResolver().openInputStream(uri)) {
             if (in == null) throw new IOException("could not open");
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buf = new byte[1 << 15];
-            for (int n; (n = in.read(buf)) > 0 && out.size() < MAX_FILE_BYTES; ) out.write(buf, 0, n);
-            return out.toString(StandardCharsets.UTF_8.name());
-        }
-    }
-
-    private String docxText(Uri uri) throws IOException {
-        try (InputStream in = context.getContentResolver().openInputStream(uri); ZipInputStream zip = new ZipInputStream(in)) {
-            for (ZipEntry e; (e = zip.getNextEntry()) != null; ) {
-                if (!"word/document.xml".equals(e.getName())) continue;
-                ByteArrayOutputStream out = new ByteArrayOutputStream();
-                byte[] buf = new byte[1 << 15];
-                for (int n; (n = zip.read(buf)) > 0 && out.size() < 4 * MAX_FILE_BYTES; ) out.write(buf, 0, n);
-                String xml = out.toString(StandardCharsets.UTF_8.name()).replace("</w:p>", "\n").replace("<w:tab/>", "\t");
-                String text = stripTags(xml);
-                return text.length() > MAX_CHARS ? text.substring(0, MAX_CHARS) : text;
+            for (int n; (n = in.read(buf)) > 0; ) {
+                out.write(buf, 0, n);
+                if (out.size() > max) throw new IOException("larger than " + (max / (1024 * 1024)) + " MB");
             }
+            return out.toByteArray();
         }
-        throw new IOException("not a Word document");
     }
 
-    /** Text of each page under a "## Page N" heading, so citations name the page. Android 15+. */
+    /** SHA-256 of the file's bytes, read in a stream so a large file is never held in memory. */
+    private String checksum(Uri uri) throws IOException {
+        try (InputStream in = context.getContentResolver().openInputStream(uri)) {
+            if (in == null) throw new IOException("could not open");
+            java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[1 << 16];
+            for (int n; (n = in.read(buf)) > 0; ) digest.update(buf, 0, n);
+            StringBuilder hex = new StringBuilder();
+            for (byte b : digest.digest()) hex.append(String.format(Locale.ROOT, "%02x", b));
+            return hex.toString();
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IOException("SHA-256 unavailable", e);
+        }
+    }
+
+    /**
+     * Text of each page under a "## Page N" heading, so citations name the page. Android 15+.
+     * Pages without a text layer (scans) cannot be read yet and are reported as a warning.
+     */
     @android.annotation.TargetApi(35)
-    private String pdfText(Uri uri) throws IOException {
+    private void pdfText(Uri uri, Extracted ex) throws IOException {
         if (!pdfSupported()) throw new IOException("PDF needs Android 15");
+        ex.format = "PDF";
         try (android.os.ParcelFileDescriptor fd = context.getContentResolver().openFileDescriptor(uri, "r")) {
             if (fd == null) throw new IOException("could not open");
             StringBuilder out = new StringBuilder();
+            int pages;
+            int noText = 0;
+            boolean cut = false;
             try (android.graphics.pdf.PdfRenderer pdf = new android.graphics.pdf.PdfRenderer(fd)) {
-                int pages = Math.min(pdf.getPageCount(), MAX_PDF_PAGES);
-                for (int i = 0; i < pages && out.length() < MAX_CHARS; i++) {
+                pages = pdf.getPageCount();
+                int limit = Math.min(pages, MAX_PDF_PAGES);
+                for (int i = 0; i < limit; i++) {
+                    if (out.length() >= MAX_CHARS) {
+                        cut = true;
+                        break;
+                    }
                     try (android.graphics.pdf.PdfRenderer.Page page = pdf.openPage(i)) {
                         StringBuilder text = new StringBuilder();
                         for (android.graphics.pdf.content.PdfPageTextContent t : page.getTextContents()) text.append(t.getText()).append('\n');
-                        if (text.toString().trim().isEmpty()) continue; // scanned image page: no text layer
+                        if (text.toString().trim().isEmpty()) {
+                            noText++; // scanned image page: no text layer
+                            continue;
+                        }
                         out.append("## Page ").append(i + 1).append("\n\n").append(text.toString().trim()).append("\n\n");
                     }
                 }
             } catch (SecurityException e) {
                 throw new IOException("password-protected PDF");
             }
-            String text = out.toString();
-            return text.length() > MAX_CHARS ? text.substring(0, MAX_CHARS) : text;
+            ex.units = pages;
+            if (pages > MAX_PDF_PAGES) ex.warnings.add(ParsedDocument.TRUNCATED + " " + MAX_PDF_PAGES + " of " + pages + " pages were read.");
+            if (cut) ex.warnings.add(ParsedDocument.TRUNCATED + " " + MAX_CHARS + " characters were indexed; the rest of this PDF was left out.");
+            if (noText > 0) ex.warnings.add(noText + " of " + pages + " pages are scans with no text and were not indexed (text recognition for scans is not available yet).");
+            ex.text = out.length() > MAX_CHARS ? out.substring(0, MAX_CHARS) : out.toString();
         }
-    }
-
-    static String stripTags(String s) {
-        return s.replaceAll("(?is)<(script|style)[^>]*>.*?</\\1>", " ")
-                .replaceAll("(?s)<[^>]+>", " ")
-                .replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")
-                .replaceAll("[ \\t]+", " ");
     }
 
     static String extension(String name) {

@@ -641,3 +641,5 @@ li[data-state="cancelled"] .node { border-color: var(--warn); }
 #hardware-now[data-hardware="gpu"], #hardware-now[data-hardware="npu"] { color: var(--live); }
 #hardware-options { margin: 8px 0 4px; }
 #hardware-options input:disabled + span { opacity: 0.45; }
+
+.source-warning { color: var(--warn, #b45309); }

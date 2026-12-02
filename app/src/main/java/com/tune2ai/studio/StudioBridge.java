@@ -824,6 +824,11 @@ final class StudioBridge {
                         .put("chunks", src.getChunks())
                         .put("characters", src.getCharacters())
                         .put("addedAt", src.getAddedAtMillis())
+                        .put("format", meta.containsKey("format") ? meta.get("format") : "")
+                        .put("units", meta.containsKey("units") ? meta.get("units") : "")
+                        .put("version", meta.containsKey("version") ? meta.get("version") : "1")
+                        .put("status", meta.containsKey("status") ? meta.get("status") : "indexed")
+                        .put("warnings", meta.containsKey("warnings") ? meta.get("warnings") : "")
                         .put("smart", src.getEmbeddingModel() != null));
             }
             o.put("sources", list);
@@ -1151,10 +1156,12 @@ final class StudioBridge {
                     msg.append(s.added == 1 ? "Added 1 document" : "Added " + s.added + " documents");
                 }
                 if (s.unchanged > 0) msg.append(", ").append(s.unchanged).append(" unchanged");
-                if (s.skipped > 0) msg.append(", skipped ").append(s.skipped).append(" (not text, or larger than 4 MB)");
+                if (s.skipped > 0) msg.append(", skipped ").append(s.skipped).append(" (not a supported document, empty, or too large)");
+                if (s.warnings > 0) msg.append(", ").append(s.warnings).append(" partly read");
                 if (s.pdfSkipped > 0) msg.append(", skipped ").append(s.pdfSkipped).append(" PDFs (reading PDFs needs Android 15)");
                 if (s.failed > 0) msg.append(", ").append(s.failed).append(" could not be read");
                 notice(msg + ".");
+                for (String note : s.notes) notice(note);
                 if (s.lastError != null) notice(s.lastError);
             } catch (Exception e) {
                 notice("Indexing failed: " + e.getMessage());
