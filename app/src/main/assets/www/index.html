@@ -109,6 +109,7 @@
 
           <div id="sources-progress"></div>
           <div id="sources-embedder"></div>
+          <div id="sources-reranker"></div>
 
           <h3 class="label">Retrieval</h3>
           <div class="card tuning" id="tuning">
@@ -137,6 +138,18 @@
               <label class="switch-row">
                 <span><strong>Include neighbouring passages</strong><small>Adds the passage before and after each match, for answers that need surrounding context.</small></span>
                 <input type="checkbox" role="switch" id="neighbors-switch" />
+              </label>
+              <label class="switch-row">
+                <span><strong>Answer only from my documents</strong><small>When nothing in your documents matches, it says so instead of answering from general knowledge. Best for policies, contracts and runbooks.</small></span>
+                <input type="checkbox" role="switch" id="documents-only-switch" />
+              </label>
+              <label class="switch-row">
+                <span><strong>Answer detail</strong><small>Detailed covers every relevant point and names the document each came from, and takes longer to write. Brief gives just the answer.</small></span>
+                <select id="answer-detail">
+                  <option value="brief">Brief</option>
+                  <option value="balanced">Balanced</option>
+                  <option value="detailed">Detailed</option>
+                </select>
               </label>
           </div>
 
@@ -210,6 +223,10 @@
             <label><input type="radio" name="execution" value="remote" /><span><svg class="icon"><use href="#i-cloud" /></svg>Remote</span></label>
           </div>
           <p class="hint" id="execution-hint">Runs on this phone. Nothing leaves the device.</p>
+          <label class="switch-row private-mode-row">
+            <span><strong>Private mode</strong><small>Disable local models without a verified open-source license.</small></span>
+            <input type="checkbox" role="switch" id="private-mode" />
+          </label>
           <div id="hardware-group" hidden>
             <p class="hint" id="hardware-now" role="status"></p>
             <div class="segmented" id="hardware-options" role="radiogroup" aria-label="Hardware for on-device models"></div>

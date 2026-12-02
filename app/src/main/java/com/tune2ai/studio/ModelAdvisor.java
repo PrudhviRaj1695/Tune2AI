@@ -130,6 +130,31 @@ final class ModelAdvisor {
             "embeddinggemma-300M-Q8_0.gguf", 333_590_944L, "Best quality. 100+ languages, including Hindi, Telugu, and Tamil.");
     static final List<Entry> EMBEDDERS = Collections.unmodifiableList(Arrays.asList(EMBEDDER, NOMIC, GEMMA));
 
+    /**
+     * Offline rerankers (cross-encoders) for the Sources tab. After search finds candidates, a reranker reads the
+     * question together with each passage and re-orders them by how well they answer it. Run on llama.cpp (rank
+     * pooling). Sizes and file names checked against Hugging Face.
+     */
+    static final Entry JINA_RERANKER = new Entry("Jina Reranker v1 Turbo", "gpustack/jina-reranker-v1-turbo-en-GGUF",
+            "jina-reranker-v1-turbo-en-Q8_0.gguf", 41_719_968L, "Fastest. English. Re-orders results in well under a second.");
+    static final Entry BGE_RERANKER = new Entry("BGE Reranker v2 M3", "gpustack/bge-reranker-v2-m3-GGUF",
+            "bge-reranker-v2-m3-Q4_K_M.gguf", 438_376_864L, "Most accurate. 100+ languages, including Hindi, Telugu, and Tamil. Slower on phones.");
+    static final List<Entry> RERANKERS = Collections.unmodifiableList(Arrays.asList(JINA_RERANKER, BGE_RERANKER));
+
+    static boolean isReranker(Entry e) {
+        return RERANKERS.contains(e);
+    }
+
+    /** Input length rerankers are loaded with: the question plus a passage of a few hundred tokens. */
+    static int rerankerContext(Entry e) {
+        return 1024;
+    }
+
+    /** The reranker to suggest: the small one. Reranking happens on every question, so speed matters more than the last bit of accuracy. */
+    static Entry recommendedReranker(long totalRamBytes) {
+        return JINA_RERANKER;
+    }
+
     static boolean isEmbedder(Entry e) {
         return EMBEDDERS.contains(e);
     }
@@ -206,6 +231,25 @@ final class ModelAdvisor {
         return assess(totalRamBytes, availableRamBytes, freeStorageBytes, supportedAbi, false);
     }
 
+    /**
+     * Whether a helper model (embedder or reranker) can be downloaded here. {@link #assess} only rates chat models,
+     * so these have their own check: the same limits (processor, memory, free storage), but no "best for this
+     * phone" pick. Helper models run on the phone, so Private mode never blocks them.
+     */
+    static Assessment assessHelper(Entry e, long totalRamBytes, long availableRamBytes, long freeStorageBytes, boolean supportedAbi) {
+        long budget = Math.min((long) (totalRamBytes * RAM_BUDGET), availableRamBytes);
+        if (!supportedAbi) {
+            return new Assessment(e, Fit.UNSUPPORTED, "This phone's processor type is not supported (needs 64-bit ARM or x86).");
+        }
+        if (e.memoryBytes() > budget) {
+            return new Assessment(e, Fit.TOO_LARGE, "Needs about " + gb(e.memoryBytes()) + " RAM; " + gb(availableRamBytes) + " RAM available.");
+        }
+        if (e.sizeBytes + STORAGE_RESERVE > freeStorageBytes) {
+            return new Assessment(e, Fit.NO_STORAGE, "Needs " + gb(e.sizeBytes + STORAGE_RESERVE) + " of free storage; " + gb(freeStorageBytes) + " is free.");
+        }
+        return new Assessment(e, Fit.FITS, "Uses about " + gb(e.memoryBytes()) + " of RAM.");
+    }
+
     /** Compatibility helper for JVM callers that only have the total-memory estimate. */
     static List<Assessment> assess(long totalRamBytes, long freeStorageBytes, boolean supportedAbi) {
         return assess(totalRamBytes, (long) (totalRamBytes * RAM_BUDGET), freeStorageBytes, supportedAbi, false);
@@ -214,6 +258,7 @@ final class ModelAdvisor {
     static Entry find(String id) {
         for (Entry e : CATALOG) if (e.id.equals(id)) return e;
         for (Entry e : EMBEDDERS) if (e.id.equals(id)) return e;
+        for (Entry e : RERANKERS) if (e.id.equals(id)) return e;
         return null;
     }
 

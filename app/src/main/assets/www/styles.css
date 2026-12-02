@@ -522,6 +522,7 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border: 3px s
 
 .switch-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 54px; cursor: pointer; }
 .switch-row + .switch-row { border-top: 1px solid var(--line); }
+.private-mode-row { margin-top: 10px; padding: 0 4px; }
 .switch-row strong { display: block; font-size: 14px; font-weight: 600; }
 .switch-row small { display: block; color: var(--ink-3); font-size: 12px; line-height: 1.4; }
 input[role="switch"] {
@@ -693,3 +694,5 @@ li[data-state="cancelled"] .node { border-color: var(--warn); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }
+
+.source-warning { color: var(--warn, #b45309); }

@@ -152,4 +152,38 @@ public class ModelAdvisorTest {
         for (ModelAdvisor.Assessment a : all) if (a.entry.name.equals(name)) return a;
         throw new AssertionError("no catalog entry " + name);
     }
+
+    @Test
+    public void rerankersAreCatalogedButNeverChatModelsOrEmbedders() {
+        assertEquals(ModelAdvisor.JINA_RERANKER, ModelAdvisor.find("jina-reranker-v1-turbo-en-q8_0"));
+        assertEquals(ModelAdvisor.BGE_RERANKER, ModelAdvisor.find("bge-reranker-v2-m3-q4_k_m"));
+        for (ModelAdvisor.Entry r : ModelAdvisor.RERANKERS) {
+            assertTrue(ModelAdvisor.isReranker(r));
+            assertTrue(!ModelAdvisor.isEmbedder(r));
+            assertTrue(r.url.startsWith("https://huggingface.co/gpustack/"));
+            assertTrue(!ModelAdvisor.CATALOG.contains(r));
+        }
+        assertEquals(41_719_968L, ModelAdvisor.JINA_RERANKER.sizeBytes);
+        assertEquals(ModelAdvisor.JINA_RERANKER, ModelAdvisor.recommendedReranker(16_000_000_000L));
+        assertEquals(1024, ModelAdvisor.rerankerContext(ModelAdvisor.BGE_RERANKER));
+    }
+
+    /** Regression: helper models are not in the chat catalog, so assess() never rated them and downloads were refused. */
+    @Test
+    public void helperModelsCanBeDownloadedOnAnOrdinaryPhone() {
+        long total = 6_000_000_000L, avail = 3_000_000_000L, storage = 20_000_000_000L;
+        java.util.List<ModelAdvisor.Entry> helpers = new java.util.ArrayList<>(ModelAdvisor.EMBEDDERS);
+        helpers.addAll(ModelAdvisor.RERANKERS);
+        for (ModelAdvisor.Entry e : helpers) {
+            assertEquals(e.name, ModelAdvisor.Fit.FITS, ModelAdvisor.assessHelper(e, total, avail, storage, true).fit);
+        }
+    }
+
+    @Test
+    public void helperModelsAreRefusedWithAReasonWhenTheyCannotFit() {
+        ModelAdvisor.Entry e = ModelAdvisor.EMBEDDER;
+        assertEquals(ModelAdvisor.Fit.NO_STORAGE, ModelAdvisor.assessHelper(e, 6_000_000_000L, 3_000_000_000L, 100_000_000L, true).fit);
+        assertEquals(ModelAdvisor.Fit.UNSUPPORTED, ModelAdvisor.assessHelper(e, 6_000_000_000L, 3_000_000_000L, 20_000_000_000L, false).fit);
+        assertEquals(ModelAdvisor.Fit.TOO_LARGE, ModelAdvisor.assessHelper(ModelAdvisor.BGE_RERANKER, 6_000_000_000L, 100_000_000L, 20_000_000_000L, true).fit);
+    }
 }

@@ -33,6 +33,36 @@ class KnowledgeApi internal constructor(
     /** Adds the passage before and after each match, for more surrounding context. Off by default. */
     @Volatile var includeNeighbors: Boolean = false
 
+    /**
+     * Answer only from the documents. When no passage matches a question, the model is told so and must say it
+     * could not find the answer, instead of answering from what it learned in training. Use it for documents that
+     * are the only source of truth (policies, contracts, internal runbooks). Default false.
+     */
+    @Volatile var documentsOnly: Boolean = false
+
+    /**
+     * How thorough answers from the documents are: [AnswerDetail.DETAILED] (default) retrieves a few more passages and
+     * asks for every relevant point, with the document each came from; [AnswerDetail.BRIEF] asks for the answer alone.
+     */
+    @Volatile var answerDetail: AnswerDetail = AnswerDetail.DETAILED
+
+    /**
+     * Re-order the best passages with a reranking model ([Task.RERANK]) when one is registered: it reads the question
+     * together with each passage, which is far more accurate than comparing vectors. Passages it judges irrelevant are
+     * dropped. Without a registered reranker this does nothing. Default true.
+     */
+    var rerank: Boolean
+        get() = engine.rerank
+        set(value) { engine.rerank = value }
+
+    /** Reranking model to prefer when several are registered (a model id); null lets the router choose. */
+    var preferredRerankModel: String?
+        get() = engine.preferredRerankModel
+        set(value) { engine.preferredRerankModel = value }
+
+    /** Id of the reranking model searches use now, or null when none is registered or [rerank] is off. */
+    fun rerankModel(): String? = engine.rerankModel()
+
     /** How new documents are split into passages; [rechunk] applies a change to existing ones. */
     var chunking: ChunkingStrategy
         get() = engine.chunking
@@ -72,6 +102,20 @@ class KnowledgeApi internal constructor(
         return engine.retrieve(query, limit, minSimilarity, includeNeighbors)
     }
 
+    /**
+     * Measures how well search finds the right passage, on questions you know the answer to: run it after changing
+     * documents, chunking, or the embedding model, and compare [RetrievalReport.hitRate] and [RetrievalReport.mrr].
+     * Uses the same search a chat request uses, with [k] passages per question.
+     */
+    suspend fun evaluate(cases: List<RetrievalCase>, k: Int = passagesPerAnswer): RetrievalReport {
+        ready.await()
+        return RetrievalReport(k, cases.map { case ->
+            val hits = engine.retrieve(case.question, k, minSimilarity, includeNeighbors)
+            val rank = hits.indexOfFirst { case.matches(it) }.takeIf { it >= 0 }?.plus(1)
+            RetrievalCaseResult(case, rank, hits.firstOrNull()?.ref)
+        })
+    }
+
     /** The passage behind a reference from a request trace, e.g. "notes.md#2" (see [RetrievedChunk.ref]). */
     suspend fun passage(ref: String): RetrievedChunk? {
         ready.await()
@@ -101,6 +145,14 @@ class KnowledgeApi internal constructor(
     /** Blocking [add] for Java callers. Call from a background thread. */
     fun addBlocking(id: String, name: String, text: String, metadata: Map<String, String>): KnowledgeSource =
         runBlocking { add(id, name, text, metadata) }
+
+    /** Changes a document's metadata only: nothing is re-split or re-embedded. Returns false if it is not there. */
+    suspend fun updateMetadata(id: String, metadata: Map<String, String>): Boolean {
+        ready.await()
+        return engine.updateMetadata(id, metadata)
+    }
+
+    fun updateMetadataBlocking(id: String, metadata: Map<String, String>): Boolean = runBlocking { updateMetadata(id, metadata) }
 
     fun removeBlocking(id: String): Boolean = runBlocking { remove(id) }
 

@@ -330,7 +330,7 @@ function renderCatalog() {
 
 function startDownload(id) {
   if (Object.keys(downloads).length) return;
-  const m = device.models.find((x) => x.id === id) || knowledge?.embedders?.find((x) => x.id === id) || null;
+  const m = device.models.find((x) => x.id === id) || knowledge?.embedders?.find((x) => x.id === id) || knowledge?.rerankers?.find((x) => x.id === id) || null;
   if (!m) return;
   downloads[id] = { received: 0, total: m.sizeBytes };
   renderCatalog();
@@ -367,9 +367,14 @@ function onDownload(e) {
     clearInterval(previewTimer);
     if (e.state === "done") {
       const embedder = !!knowledge?.embedders?.some((x) => x.id === e.id);
+      const reranker = !!knowledge?.rerankers?.some((x) => x.id === e.id);
       if (live) {
-        if (!embedder) state.model = e.id;
+        if (!embedder && !reranker) state.model = e.id;
         loadLiveModels();
+      } else if (reranker) {
+        Object.assign(knowledge, { rerank: true });
+        knowledge.rerankers.forEach((x) => { x.active = x.id === e.id; if (x.id === e.id) x.installed = true; });
+        toast(`${knowledge.rerankers.find((x) => x.id === e.id).name} is ready. Answers now come from the best-matching passages.`);
       } else if (embedder) {
         Object.assign(knowledge, { embeddingModel: e.id });
         knowledge.embedders.forEach((x) => { x.active = x.id === e.id; if (x.id === e.id) x.installed = true; });
@@ -495,6 +500,8 @@ function renderChunking(k) {
       <span><strong>${name}</strong><small>${about}</small></span>
     </label>`).join("");
   $("#neighbors-switch").checked = !!k.neighbors;
+  $("#documents-only-switch").checked = !!k.documentsOnly;
+  $("#answer-detail").value = k.answerDetail || "detailed";
   const stale = k.staleChunks || 0;
   $("#chunking-apply").hidden = !stale || !!k.indexing;
   $("#chunking-apply-text").textContent = `${stale} document${stale === 1 ? " was" : "s were"} split another way. Apply re-splits ${stale === 1 ? "it" : "them"} (and re-embeds), which can take a while.`;
@@ -508,6 +515,19 @@ function saveChunking() {
 }
 $("#chunking-list").addEventListener("change", saveChunking);
 $("#neighbors-switch").addEventListener("change", saveChunking);
+$("#documents-only-switch").addEventListener("change", () => {
+  const on = $("#documents-only-switch").checked;
+  if (live) bridge.setDocumentsOnly(on);
+  else knowledge.documentsOnly = on;
+  toast(on ? "Answers now come only from your documents." : "General knowledge allowed again.");
+});
+
+$("#answer-detail").addEventListener("change", () => {
+  const id = $("#answer-detail").value;
+  if (live) bridge.setAnswerDetail(id);
+  else knowledge.answerDetail = id;
+  toast(id === "detailed" ? "Answers from your documents will be thorough." : id === "brief" ? "Answers from your documents will be short." : "Answers give the key details.");
+});
 
 /* ---------- Connections: phone data (storage, messages, calendar, contacts, apps) as context ----------
    Each connection is read by StudioBridge/Connections.java and indexed into the same knowledge index
@@ -633,6 +653,11 @@ const PREVIEW_KNOWLEDGE = {
     { id: "nomic-embed-text-v1.5.q8_0", name: "Nomic Embed v1.5", blurb: "More accurate English search; reads longer passages.", sizeBytes: 146146432, installed: false, active: false, recommended: false },
     { id: "embeddinggemma-300m-q8_0", name: "EmbeddingGemma 300M", blurb: "Best quality. 100+ languages, including Hindi, Telugu, and Tamil.", sizeBytes: 333590944, installed: false, active: false, recommended: true },
   ],
+  rerank: true,
+  rerankers: [
+    { id: "jina-reranker-v1-turbo-en-q8_0", name: "Jina Reranker v1 Turbo", blurb: "Fastest. English. Re-orders results in well under a second.", sizeBytes: 41719968, installed: false, active: false, recommended: true },
+    { id: "bge-reranker-v2-m3-q4_k_m", name: "BGE Reranker v2 M3", blurb: "Most accurate. 100+ languages, including Hindi, Telugu, and Tamil. Slower on phones.", sizeBytes: 438376864, installed: false, active: false, recommended: false },
+  ],
   indexing: null,
   folders: [{ uri: "preview:Documents", name: "Documents", files: 2 }],
   sources: [
@@ -729,6 +754,36 @@ function renderKnowledge() {
       }).join("")}
     </div>`;
 
+  const rerankers = k.rerankers || [];
+  const rerankActive = rerankers.find((x) => x.active);
+  $("#sources-reranker").innerHTML = rerankers.length ? `
+    <h3 class="label">Re-rank results</h3>
+    <div class="card list embedders">
+      <p class="embedders-note">${rerankActive
+        ? `Using <b>${escapeHtml(rerankActive.name)}</b>. It reads your question together with each passage and puts the one that answers it first, which adds a moment before the answer starts.`
+        : "A reranking model reads your question together with each candidate passage and puts the best one first. It is the biggest single accuracy gain for questions about your files."}</p>
+      ${rerankers.map((x) => {
+        const dl = downloads[x.id];
+        const action = x.active ? `<span class="model-state" data-state="loaded">Active</span>`
+          : dl ? `<button class="icon-button cancel" type="button" data-cancel-download aria-label="Cancel download">${svgIcon("i-close")}</button>`
+          : x.installed ? `<button class="pill-button" type="button" data-use-reranker="${x.id}">Use</button>`
+          : `<button class="pill-button" type="button" data-download="${x.id}" ${busy ? "disabled" : ""}>${svgIcon("i-download")}Get</button>`;
+        return `
+        <div class="list-row">
+          <div class="model-text">
+            <strong>${escapeHtml(x.name)}${x.recommended ? '<span class="best-badge">Recommended</span>' : ""}</strong>
+            <small>${dl ? `Downloading ${gb(dl.received)} of ${gb(dl.total)}` : `${gb(x.sizeBytes)} · ${escapeHtml(x.blurb)}`}</small>
+            ${dl ? `<div class="meter"><span style="width:${(dl.received / dl.total) * 100}%"></span></div>` : ""}
+          </div>
+          ${action}
+        </div>`;
+      }).join("")}
+      <label class="switch-row">
+        <span><strong>Use re-ranking</strong><small>Turn off to answer faster, with less accurate ordering.</small></span>
+        <input type="checkbox" role="switch" id="rerank-switch" ${k.rerank !== false ? "checked" : ""} />
+      </label>
+    </div>` : "";
+
   $("#folders-group").hidden = !k.folders.length;
   $("#folders-list").innerHTML = k.folders.map((f) => `
     <div class="list-row">
@@ -743,11 +798,20 @@ function renderKnowledge() {
       <span class="row-icon">${svgIcon(KIND_ICON[src.kind] || "i-file")}</span>
       <span class="model-text">
         <strong>${escapeHtml(src.name)}</strong>
-        <small>${escapeHtml([src.path && src.path !== src.name ? src.path : null, `${src.chunks} passage${src.chunks === 1 ? "" : "s"}`, ago(src.addedAt)].filter(Boolean).join(" · "))}</small>
+        <small>${escapeHtml([src.path && src.path !== src.name ? src.path : null, sourceFormat(src), `${src.chunks} passage${src.chunks === 1 ? "" : "s"}`, Number(src.version) > 1 ? `version ${src.version}` : null, ago(src.addedAt)].filter(Boolean).join(" · "))}</small>
+        ${src.status === "partial" ? `<small class="source-warning">Only partly read: ${escapeHtml(String(src.warnings || "").split("\n")[0])}</small>` : ""}
       </span>
       ${src.smart ? '<span class="chip">Meaning</span>' : ""}
       ${src.inFolder ? "" : `<button class="icon-button small" type="button" data-remove-source="${escapeHtml(src.id)}" aria-label="Remove ${escapeHtml(src.name)}">${svgIcon("i-close")}</button>`}
     </div>`).join("") : `<p class="empty-row">Nothing here yet. Connected documents appear here.</p>`;
+}
+
+/* "Excel workbook, 3 sheets", from what the parser recorded about the file. */
+function sourceFormat(src) {
+  if (!src.format || src.format === "Text") return null;
+  const unit = { "Excel workbook": "sheet", "PowerPoint deck": "slide", PDF: "page" }[src.format];
+  const n = Number(src.units);
+  return unit && n > 0 ? `${src.format}, ${n} ${unit}${n === 1 ? "" : "s"}` : src.format;
 }
 
 /* Preview only: pretend to index something. */
@@ -801,6 +865,24 @@ document.addEventListener("click", (event) => {
     renderKnowledge();
     toast("Switched. Your documents are re-embedded in the background.");
   }
+});
+
+document.addEventListener("click", (event) => {
+  const use = event.target.closest("[data-use-reranker]")?.dataset.useReranker;
+  if (!use) return;
+  if (live) bridge.useReranker(use);
+  else {
+    knowledge.rerankers.forEach((x) => { x.active = x.id === use; });
+    knowledge.rerank = true;
+    renderKnowledge();
+    toast("Switched. Used from your next question.");
+  }
+});
+document.addEventListener("change", (event) => {
+  if (event.target.id !== "rerank-switch") return;
+  const on = event.target.checked;
+  if (live) bridge.setRerank(on);
+  else knowledge.rerank = on;
 });
 
 $("#note-form").addEventListener("submit", (event) => {

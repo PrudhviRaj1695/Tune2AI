@@ -1,5 +1,6 @@
 package com.tune2ai.sdk.services.rag
 
+import com.tune2ai.sdk.api.AnswerDetail
 import com.tune2ai.sdk.api.KnowledgeSource
 import com.tune2ai.sdk.api.ModelDescriptor
 import com.tune2ai.sdk.api.RetrievedChunk
@@ -9,6 +10,7 @@ import com.tune2ai.sdk.services.context.ContextItem
 import com.tune2ai.sdk.services.context.ContextSource
 import com.tune2ai.sdk.services.embedding.EmbeddingService
 import com.tune2ai.sdk.services.embedding.cosine
+import com.tune2ai.sdk.services.rerank.RerankService
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 
@@ -36,8 +38,18 @@ class RagEngine(
     private val embeddings: EmbeddingService?,
     chunker: Chunker = Chunker(),
     private val clock: () -> Long = System::currentTimeMillis,
+    private val reranker: RerankService? = null,
 ) {
     private val index = VectorIndex(storage)
+
+    /** Use the reranking model, when one is installed, to put the best passages first. */
+    @Volatile var rerank: Boolean = true
+
+    /** Reranking model to prefer when several are installed; null lets the router choose. */
+    @Volatile var preferredRerankModel: String? = null
+
+    /** Id of the reranking model searches will use, or null when none is installed or [rerank] is off. */
+    fun rerankModel(): String? = if (rerank) reranker?.modelId(preferredRerankModel) else null
 
     /** How new documents are split. [rechunk] applies a change to existing ones. */
     @Volatile var chunking: ChunkingStrategy = chunker.strategy
@@ -82,6 +94,13 @@ class RagEngine(
             onProgress(n + 1, stale.size)
         }
         return stale.size
+    }
+
+    /** Replaces a source's metadata without re-chunking or re-embedding it (e.g. a file whose content did not change). */
+    suspend fun updateMetadata(id: String, metadata: Map<String, String>): Boolean {
+        val source = sources().firstOrNull { it.id == id } ?: return false
+        putSource(source.copy(metadata = metadata))
+        return true
     }
 
     suspend fun delete(id: String): Boolean {
@@ -173,7 +192,10 @@ class RagEngine(
         }
         // Relative cut as well as the floor: passages far weaker than the best match are noise.
         val bestCosine = cosines.values.maxOrNull() ?: 0f
-        val floor = maxOf(minSimilarity, bestCosine - RELATIVE_COSINE_GAP)
+        // Each embedding model scores on its own scale (EmbeddingGemma and Nomic score relevant passages lower than
+        // BGE), so the floor is the model's own, moved by how far the app's setting is from the default.
+        val modelFloor = (model?.let { QueryStyle.of(it).minCosine } ?: MIN_COSINE) + (minSimilarity - MIN_COSINE)
+        val floor = maxOf(modelFloor, bestCosine - RELATIVE_COSINE_GAP)
         val semantic = cosines.entries.filter { it.value >= floor }.sortedByDescending { it.value }.take(CANDIDATES).map { it.key }
 
         // 2. Keyword ranking. Keyword-only hits must cover enough of the question to count.
@@ -187,18 +209,50 @@ class RagEngine(
         val fused = HashMap<String, Float>()
         semantic.forEachIndexed { rank, k -> fused[k] = (fused[k] ?: 0f) + 1f / (RRF_K + rank + 1) }
         keyword.forEachIndexed { rank, k -> fused[k] = (fused[k] ?: 0f) + 1f / (RRF_K + rank + 1) }
-        val ranked = fused.entries.sortedByDescending { it.value }.map { byKey.getValue(it.key) }
+        val fusedOrder = fused.entries.sortedByDescending { it.value }.map { it.key }
+        // 4. Re-score the top candidates. Rank fusion only sees positions, so a passage that is a near-tie on
+        // meaning but answers every word of the question can sit 4th and be cut. Blend what each signal says:
+        // meaning (cosine), how much of the question the passage covers, and whether the question's words appear
+        // next to each other in it ("safe code" in "the safe code is..."), which separates the passage that
+        // answers from one that merely mentions the same words.
+        val head = fusedOrder.take(RERANK_DEPTH)
+        val reranked = if (head.size < 2) head else {
+            val queryTerms = terms(query)
+            val pairs = queryTerms.zipWithNext().toSet()
+            fun phrase(c: IndexedChunk): Float {
+                if (pairs.isEmpty()) return 0f
+                val seen = terms(c.text).zipWithNext().toHashSet()
+                return pairs.count { it in seen }.toFloat() / pairs.size
+            }
+            val span = (bestCosine - floor).coerceAtLeast(0.01f)
+            fun blended(k: String): Float {
+                val c = byKey.getValue(k)
+                val words = keywordByChunk[c]?.coverage ?: 0f
+                return if (semanticRan) {
+                    val meaning = (((cosines[k] ?: floor) - floor) / span).coerceIn(0f, 1f)
+                    0.55f * meaning + 0.25f * words + 0.20f * phrase(c)
+                } else {
+                    val bm25 = (keywordByChunk[c]?.score ?: 0f) / topBm25
+                    0.50f * bm25 + 0.25f * words + 0.25f * phrase(c)
+                }
+            }
+            head.sortedByDescending(::blended)
+        }
+        val ranked = (reranked + fusedOrder.drop(RERANK_DEPTH)).map { byKey.getValue(it) }
 
         // Diversity: at most MAX_PER_SOURCE chunks per document, unless only one document matched.
         val manySources = ranked.map { it.sourceId }.distinct().size > 1
         val perSource = HashMap<String, Int>()
         val seenParents = HashSet<String>()
+        val seenText = HashSet<String>()
         val picked = ranked.filter { c ->
+            // Copies of one text (a document saved twice, an export next to its original) count once.
+            if (!seenText.add(c.text.lowercase().replace(Regex("\\s+"), " ").trim())) return@filter false
             // Children of one parent share a passage: a second hit adds nothing new.
             if (c.parent != null && !seenParents.add("${c.sourceId}\u0000${c.parent}")) return@filter false
             val n = perSource.getOrDefault(c.sourceId, 0)
             (!manySources || n < MAX_PER_SOURCE).also { if (it) perSource[c.sourceId] = n + 1 }
-        }.take(limit).let { top ->
+        }.take(limit + if (rerankModel() != null) RERANK_EXTRA else 0).let { top ->
             if (!neighbors) top
             // Neighbour expansion: add the chunk before and after each hit, so the model sees the
             // sentences around a match (a table's header, the start of a list, the end of a story).
@@ -226,7 +280,7 @@ class RagEngine(
             val group = groups.firstOrNull { g -> g.first().sourceId == c.sourceId && g.any { kotlin.math.abs(it.index - c.index) == 1 } }
             if (group != null) group += c else groups += mutableListOf(c)
         }
-        return groups.map { g ->
+        val passages = groups.map { g ->
             val ordered = g.sortedBy { it.index }
             val first = ordered.first()
             val source = sources[first.sourceId]
@@ -242,7 +296,72 @@ class RagEngine(
                 section = first.section,
             )
         }
+        return rerankPassages(query, passages, limit)
     }
+
+    /**
+     * [retrieve] for a question that asks about several things at once ("what is the leave policy and the notice
+     * period", "compare the Pro and Basic plans"). One search for the whole question favours whichever part has the
+     * most words, so the other part's passage is often missed. This also searches each part on its own and merges the
+     * results, whole-question hits first, taking turns between the lists, with up to [EXTRA_FOR_PARTS] more passages.
+     * A question with one part is exactly [retrieve].
+     */
+    suspend fun retrieveAll(query: String, limit: Int = 3, minSimilarity: Float = MIN_COSINE, neighbors: Boolean = false): List<RetrievedChunk> {
+        val whole = retrieve(query, limit, minSimilarity, neighbors)
+        val parts = subQuestions(query)
+        if (parts.size < 2) return whole
+        val lists = listOf(whole) + parts.map { retrieve(it, limit, minSimilarity, neighbors) }
+        val seen = HashSet<String>()
+        val merged = ArrayList<RetrievedChunk>()
+        val cap = limit + EXTRA_FOR_PARTS
+        var round = 0
+        while (merged.size < cap && lists.any { round < it.size }) {
+            for (list in lists) {
+                val c = list.getOrNull(round) ?: continue
+                // A passage already chosen (the same text, or an overlapping span of the same document) counts once.
+                val overlaps = merged.any { it.sourceId == c.sourceId && c.index <= it.lastIndex && it.index <= c.lastIndex }
+                if (!overlaps && seen.add("${c.sourceId}\u0000${c.index}") && merged.size < cap) merged += c
+            }
+            round++
+        }
+        return merged
+    }
+
+    /**
+     * The parts of a compound question, or an empty list when it has one part. Only long questions are split
+     * (short ones are one idea), at most three parts, and a part must keep two content words to stand alone.
+     */
+    internal fun subQuestions(query: String): List<String> {
+        if (terms(query).size < 5) return emptyList()
+        val parts = query.split(SPLIT_PARTS).map { it.trim() }.filter { terms(it).size >= 2 }
+        return if (parts.size in 2..3) parts else emptyList()
+    }
+
+    /**
+     * Cross-encoder pass. Search found the candidates cheaply; the reranking model now reads the question together
+     * with each passage and scores whether the passage answers it. The passages are re-ordered by that score, the
+     * ones it judges clearly irrelevant are dropped (so a question the documents cannot answer returns nothing
+     * instead of the least-bad passages), and [limit] are kept. If reranking is off, unavailable, or fails, the
+     * order search chose stays: reranking improves answers but must never break them.
+     */
+    private suspend fun rerankPassages(query: String, passages: List<RetrievedChunk>, limit: Int): List<RetrievedChunk> {
+        val service = reranker
+        val model = rerankModel()
+        if (service == null || model == null || passages.isEmpty()) return passages.take(limit)
+        val scores = try {
+            service.rerank(query, passages.map { it.text }, model)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return passages.take(limit)
+        }
+        return passages.indices.sortedByDescending { scores[it] }
+            .filter { probability(scores[it]) >= RERANK_FLOOR }
+            .take(limit)
+            .map { passages[it].copy(score = probability(scores[it]), byReranker = true) }
+    }
+
+    private fun probability(logit: Float): Float = (1.0 / (1.0 + kotlin.math.exp(-logit.toDouble()))).toFloat()
 
     private suspend fun embed(sourceName: String, chunks: List<IndexedChunk>): Pair<List<FloatArray>?, String?> {
         val service = embeddings ?: return null to null
@@ -282,6 +401,15 @@ class RagEngine(
 
         /** Semantic hits more than this below the best match are left out. */
         private const val RELATIVE_COSINE_GAP = 0.12f
+        private const val RERANK_DEPTH = 10
+
+        /** Extra candidates handed to the reranker beyond what is returned, so it can promote a passage search ranked low. */
+        private const val RERANK_EXTRA = 4
+        private const val EXTRA_FOR_PARTS = 2
+        private val SPLIT_PARTS = Regex("\\s+(?:and also|as well as|and|plus|versus|vs\\.?|compared (?:to|with))\\s+|[;?]\\s*|,\\s+", RegexOption.IGNORE_CASE)
+
+        /** Passages the reranking model puts below this probability are left out (about -4.6 as a raw score). */
+        private const val RERANK_FLOOR = 0.01f
 
         private val STOP_WORDS = setOf(
             "a", "about", "an", "and", "any", "are", "as", "at", "be", "by", "can", "could", "did", "do", "does", "for",
@@ -294,7 +422,7 @@ class RagEngine(
         )
 
         internal fun terms(text: String): List<String> =
-            Regex("[\\p{L}\\p{N}]+").findAll(text.lowercase()).map { it.value }.filter { it.length > 1 && it !in STOP_WORDS }.map(::stem).toList()
+            Regex("[\\p{L}\\p{N}]+").findAll(text.lowercase()).map { it.value }.filter { (it.length > 1 || it[0].isDigit()) && it !in STOP_WORDS }.map(::stem).toList()
 
         /**
          * Light English suffix folding so "messages" finds "message" and "called" finds "call".
@@ -328,7 +456,12 @@ class RagEngine(
  * trained with these prefixes, and leaving them out costs accuracy.
  * ponytail: matched on the model id; move into ModelDescriptor metadata if apps bring other models.
  */
-internal class QueryStyle(private val queryFormat: (String) -> String, private val documentFormat: (String, String) -> String) {
+internal class QueryStyle(
+    private val queryFormat: (String) -> String,
+    private val documentFormat: (String, String) -> String,
+    /** Lowest cosine this model gives a relevant passage at the default setting. */
+    val minCosine: Float = RagEngine.MIN_COSINE,
+) {
     fun query(text: String) = queryFormat(text)
     fun document(title: String, text: String) = documentFormat(title, text)
 
@@ -340,10 +473,11 @@ internal class QueryStyle(private val queryFormat: (String) -> String, private v
                 "embeddinggemma" in id || "gemma-embed" in id -> QueryStyle(
                     { "task: search result | query: $it" },
                     { title, text -> "title: ${title.ifBlank { "none" }} | text: $text" },
+                    minCosine = 0.40f,
                 )
                 "bge" in id && "-zh" !in id && "m3" !in id -> QueryStyle({ "Represent this sentence for searching relevant passages: $it" }, { t, x -> "$t\n$x" })
-                "nomic" in id -> QueryStyle({ "search_query: $it" }, { t, x -> "search_document: $t\n$x" })
-                "e5" in id -> QueryStyle({ "query: $it" }, { t, x -> "passage: $t\n$x" })
+                "nomic" in id -> QueryStyle({ "search_query: $it" }, { t, x -> "search_document: $t\n$x" }, minCosine = 0.45f)
+                "e5" in id -> QueryStyle({ "query: $it" }, { t, x -> "passage: $t\n$x" }, minCosine = 0.75f)
                 else -> QueryStyle({ it }, { t, x -> "$t\n$x" })
             }
         }
@@ -360,7 +494,9 @@ class RagContextSource(
     private val limit: () -> Int = { 3 },
     private val minSimilarity: () -> Float = { RagEngine.MIN_COSINE },
     private val neighbors: () -> Boolean = { false },
-    private val enabled: () -> Boolean = { true },
+    private val documentsOnly: () -> Boolean = { false },
+    private val detail: () -> AnswerDetail = { AnswerDetail.BALANCED },
+    private val enabled: () -> Boolean = { true }, // last, so a trailing lambda still means "enabled"
 ) : ContextSource {
     override val name = "rag"
 
@@ -368,11 +504,16 @@ class RagContextSource(
         if (!enabled()) return emptyList()
         // Knowledge is an enhancement: if retrieval fails, the request goes ahead without it.
         val hits = try {
-            engine.retrieve(query, limit(), minSimilarity(), neighbors())
+            engine.retrieveAll(query, limit() + if (detail() == AnswerDetail.DETAILED) 2 else 0, minSimilarity(), neighbors())
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             emptyList()
+        }
+        // Documents-only: when nothing matches a real question, say so to the model. Staying silent lets it answer
+        // from general knowledge, which for a question about the user's own documents is a confident invention.
+        if (hits.isEmpty() && documentsOnly() && RagEngine.terms(query).isNotEmpty()) {
+            return listOf(ContextItem(NO_MATCH, "No passage in the user's documents matches this question."))
         }
         return hits.mapIndexed { i, c ->
             val where = listOfNotNull(c.sourceName, c.section).joinToString(" › ")
@@ -380,8 +521,29 @@ class RagContextSource(
         }
     }
 
-    override fun render(items: List<ContextItem>): String =
-        "Passages from the user's own documents, most relevant first. Use them when they answer the question " +
-            "and cite each one you use like [1]. If they do not contain the answer, say so instead of guessing.\n\n" +
-            items.joinToString("\n\n") { it.text }
+    override fun render(items: List<ContextItem>): String {
+        if (items.singleOrNull()?.ref == NO_MATCH) {
+            return items.single().text + " Tell the user you could not find this in their documents, and say what you would need " +
+                "(a document, a name, a date). Do not answer from general knowledge or guess."
+        }
+        val source = if (documentsOnly()) {
+            "Answer only from these passages: quote the exact figure, name, or date they give and cite the passage like [1]. " +
+                "If they do not contain the answer, say you could not find it in the user's documents; do not use outside knowledge."
+        } else {
+            "Use them when they answer the question and cite each one you use like [1]. If they do not contain the answer, " +
+                "say so instead of guessing."
+        }
+        val rule = source + " " + when (detail()) {
+            AnswerDetail.BRIEF -> "Answer in a sentence or two."
+            AnswerDetail.BALANCED -> "Give the answer first, then the key supporting details."
+            AnswerDetail.DETAILED -> "Give a complete answer: the answer first, then every relevant point the passages contain " +
+                "(exact figures, names, dates, steps, conditions and exceptions), and say which document each comes from. " +
+                "Combine passages that cover different parts of the question. Never add a fact that is not in the passages."
+        }
+        return "Passages from the user's own documents, most relevant first. $rule\n\n" + items.joinToString("\n\n") { it.text }
+    }
+
+    private companion object {
+        const val NO_MATCH = "none"
+    }
 }

@@ -22,6 +22,7 @@ import com.tune2ai.sdk.platform.android.AndroidPlatform
 import com.tune2ai.sdk.services.context.ContextManager
 import com.tune2ai.sdk.services.context.ContextSource
 import com.tune2ai.sdk.services.embedding.EmbeddingService
+import com.tune2ai.sdk.services.rerank.RerankService
 import com.tune2ai.sdk.services.guard.PrivacyGuard
 import com.tune2ai.sdk.services.model.ModelManager
 import com.tune2ai.sdk.services.prompt.PromptManager
@@ -59,7 +60,7 @@ class Tune2AI private constructor(
     private val manager = ModelManager(backends.all, platform.storage, platform.resources, limits, scope)
     private val ready = scope.async { manager.restore() }
     private val router = Router(manager)
-    private val rag = RagEngine(platform.storage, EmbeddingService(manager, router))
+    private val rag = RagEngine(platform.storage, EmbeddingService(manager, router), reranker = RerankService(manager, router))
 
     /** Guardrails for personal data: redaction and keeping personal context off remote models. */
     val privacy = PrivacyApi(PrivacyGuard())
@@ -73,7 +74,7 @@ class Tune2AI private constructor(
         ContextManager(
             prompts,
             defaultTemplate,
-            sources = contextSources + RagContextSource(rag, { knowledge.passagesPerAnswer }, { knowledge.minSimilarity }, { knowledge.includeNeighbors }, { knowledge.enabled }),
+            sources = contextSources + RagContextSource(rag, { knowledge.passagesPerAnswer }, { knowledge.minSimilarity }, { knowledge.includeNeighbors }, { knowledge.documentsOnly }, { knowledge.answerDetail }, { knowledge.enabled }),
             privacy = privacy,
             contextInLatestMessage = contextInLatestMessage,
             contextBudgetTokens = contextBudgetTokens,

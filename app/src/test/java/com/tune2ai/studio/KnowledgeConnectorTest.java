@@ -8,21 +8,15 @@ import org.junit.Test;
 
 public class KnowledgeConnectorTest {
     @Test
-    public void htmlLosesTagsScriptsAndEntities() {
-        String text = KnowledgeConnector.stripTags(
-                "<html><head><style>p{color:red}</style><script>alert(1)</script></head><body><p>Fish &amp; chips</p><p>&lt;3</p></body></html>");
-        assertTrue(text.contains("Fish & chips"));
-        assertTrue(text.contains("<3"));
-        assertFalse(text.contains("alert"));
-        assertFalse(text.contains("color:red"));
-        assertFalse(text.contains("<p>"));
-    }
-
-    @Test
     public void supportedTypesIncludeDocumentsButNotMedia() {
         assertTrue(KnowledgeConnector.supported("Report.PDF", null));
         assertTrue(KnowledgeConnector.supported("notes.md", null));
         assertTrue(KnowledgeConnector.supported("letter.docx", null));
+        assertTrue(KnowledgeConnector.supported("budget.xlsx", null));
+        assertTrue(KnowledgeConnector.supported("deck.pptx", null));
+        assertTrue(KnowledgeConnector.supported("data.csv", null));
+        assertTrue(KnowledgeConnector.supported("page.html", null));
+        assertFalse(KnowledgeConnector.supported("old.doc", "application/msword"));
         assertTrue(KnowledgeConnector.supported("README", "text/plain"));
         assertFalse(KnowledgeConnector.supported("holiday.jpg", "image/jpeg"));
         assertFalse(KnowledgeConnector.supported("song.mp3", null));

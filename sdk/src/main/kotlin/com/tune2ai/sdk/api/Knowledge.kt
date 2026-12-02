@@ -37,7 +37,28 @@ data class RetrievedChunk(
     val metadata: Map<String, String>,
     val lastIndex: Int = index,
     val section: String? = null,
+    /** True when [score] is the reranking model's probability that this passage answers the question. */
+    val byReranker: Boolean = false,
 ) {
     /** Stable reference used in request traces, e.g. "notes.md#2" or "notes.md#2-3". */
     val ref: String get() = "$sourceName#${index + 1}" + if (lastIndex > index) "-${lastIndex + 1}" else ""
+}
+
+/**
+ * How much the model says when it answers from the user's documents. It changes the instruction sent with the
+ * passages and how many passages are retrieved; the model decides the rest.
+ */
+enum class AnswerDetail(val id: String) {
+    /** The answer in a sentence or two. Fastest. */
+    BRIEF("brief"),
+
+    /** The answer first, then the key supporting details. */
+    BALANCED("balanced"),
+
+    /** A complete answer that covers every relevant point in the passages and names the document each came from. */
+    DETAILED("detailed");
+
+    companion object {
+        fun of(id: String?): AnswerDetail = entries.firstOrNull { it.id == id } ?: DETAILED
+    }
 }

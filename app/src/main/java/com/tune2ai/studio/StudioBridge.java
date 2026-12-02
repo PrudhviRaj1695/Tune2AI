@@ -108,7 +108,7 @@ final class StudioBridge {
                     req.isNull("model") ? null : req.getString("model"),
                     req.isNull("backend") ? null : req.getString("backend"),
                     120_000L,
-                    req.optInt("maxTokens", 512),
+                    replyTokens(req.optInt("maxTokens", 512)),
                     (float) req.optDouble("temperature", 0.7),
                     null,
                     Collections.singletonMap("today", MainActivity.today()));
@@ -119,6 +119,16 @@ final class StudioBridge {
         } catch (JSONException e) {
             notice("Could not read the request: " + e.getMessage());
         }
+    }
+
+    /**
+     * A detailed answer from documents needs room to be written: with detail on and knowledge in use, the reply
+     * limit is at least this many tokens, whatever smaller value the page sent. Brief and balanced keep the page's value.
+     */
+    private int replyTokens(int requested) {
+        boolean detailed = ai.getKnowledge().getEnabled()
+                && ai.getKnowledge().getAnswerDetail() == com.tune2ai.sdk.api.AnswerDetail.DETAILED;
+        return detailed ? Math.max(requested, 768) : requested;
     }
 
     // ---------- Settings: system prompt, chunking ----------
@@ -139,6 +149,10 @@ final class StudioBridge {
         ai.getKnowledge().setChunking(com.tune2ai.sdk.services.rag.ChunkingStrategy.of(p.getString("chunking", "auto")));
         ai.getKnowledge().setPreferredEmbeddingModel(p.getString("embedder", null));
         ai.getKnowledge().setIncludeNeighbors(p.getBoolean("neighbors", false));
+        ai.getKnowledge().setDocumentsOnly(p.getBoolean("documentsOnly", false));
+        ai.getKnowledge().setAnswerDetail(com.tune2ai.sdk.api.AnswerDetail.Companion.of(p.getString("answerDetail", "detailed")));
+        ai.getKnowledge().setRerank(p.getBoolean("rerank", true));
+        ai.getKnowledge().setPreferredRerankModel(p.getString("reranker", null));
         LlamaBackend.setHardware(p.getString("hardware", "auto"));
         String prompt = p.getString("prompt", null);
         if (prompt != null) registerPrompt(prompt, p.getInt("promptVersion", FIRST_CUSTOM_VERSION));
@@ -159,6 +173,8 @@ final class StudioBridge {
                     .put("defaultPrompt", MainActivity.SYSTEM_PROMPT)
                     .put("customPrompt", p.contains("prompt"))
                     .put("promptVersion", p.contains("prompt") ? p.getInt("promptVersion", FIRST_CUSTOM_VERSION) : 5)
+                    .put("redact", ai.getPrivacy().getRedactSensitive())
+                    .put("remoteContext", ai.getPrivacy().getPersonalContextWithRemote())
                     .put("privateMode", p.getBoolean("privateMode", false))
                     .put("favoriteModel", p.getString("favoriteModel", ""))
                     .put("chunking", ai.getKnowledge().getChunking().getId())
@@ -202,6 +218,47 @@ final class StudioBridge {
 
     private void registerPrompt(String text, int version) {
         ai.addPromptTemplate(new com.tune2ai.sdk.services.prompt.PromptTemplate(PROMPT_ID, version, text, Collections.singleton("today")));
+    }
+
+    @JavascriptInterface
+    public void setPrivacy(boolean redact, boolean remoteContext) {
+        ai.getPrivacy().setRedactSensitive(redact);
+        ai.getPrivacy().setPersonalContextWithRemote(remoteContext);
+        settingsPrefs().edit().putBoolean("redact", redact).putBoolean("remoteContext", remoteContext).apply();
+    }
+
+    /** Makes [id] the reranking model and turns reranking on. Takes effect on the next question; nothing is re-indexed. */
+    @JavascriptInterface
+    public void useReranker(String id) {
+        ModelAdvisor.Entry entry = ModelAdvisor.find(id);
+        if (entry == null || !ModelAdvisor.isReranker(entry)) return;
+        ai.getKnowledge().setPreferredRerankModel(id);
+        ai.getKnowledge().setRerank(true);
+        settingsPrefs().edit().putString("reranker", id).putBoolean("rerank", true).apply();
+        knowledgeChanged();
+    }
+
+    /** Turns reranking on or off. With it off, installed rerankers stay on the phone but are not used. */
+    @JavascriptInterface
+    public void setRerank(boolean on) {
+        ai.getKnowledge().setRerank(on);
+        settingsPrefs().edit().putBoolean("rerank", on).apply();
+        knowledgeChanged();
+    }
+
+    /** Answer only from the documents: with no match, say so instead of using general knowledge. */
+    @JavascriptInterface
+    public void setDocumentsOnly(boolean on) {
+        ai.getKnowledge().setDocumentsOnly(on);
+        settingsPrefs().edit().putBoolean("documentsOnly", on).apply();
+    }
+
+    /** How thorough answers from documents are: "brief", "balanced" or "detailed". */
+    @JavascriptInterface
+    public void setAnswerDetail(String id) {
+        com.tune2ai.sdk.api.AnswerDetail detail = com.tune2ai.sdk.api.AnswerDetail.Companion.of(id);
+        ai.getKnowledge().setAnswerDetail(detail);
+        settingsPrefs().edit().putString("answerDetail", detail.getId()).apply();
     }
 
     /** Chunking strategy for new documents, and neighbour expansion. "Apply" re-splits existing ones. */
@@ -549,11 +606,16 @@ final class StudioBridge {
         boolean supported = Arrays.asList(Build.SUPPORTED_ABIS).contains("arm64-v8a")
                 || Arrays.asList(Build.SUPPORTED_ABIS).contains("x86_64");
         ModelAdvisor.Assessment assessment = null;
-        for (ModelAdvisor.Assessment candidate : ModelAdvisor.assess(
-                mem.totalMem, mem.availMem, freeStorage, supported)) {
-            if (candidate.entry.id.equals(entry.id)) {
-                assessment = candidate;
-                break;
+        if (ModelAdvisor.isEmbedder(entry) || ModelAdvisor.isReranker(entry)) {
+            // Helper models are not in the chat catalog that assess() rates.
+            assessment = ModelAdvisor.assessHelper(entry, mem.totalMem, mem.availMem, freeStorage, supported);
+        } else {
+            for (ModelAdvisor.Assessment candidate : ModelAdvisor.assess(
+                    mem.totalMem, mem.availMem, freeStorage, supported)) {
+                if (candidate.entry.id.equals(entry.id)) {
+                    assessment = candidate;
+                    break;
+                }
             }
         }
         if (assessment == null || (assessment.fit != ModelAdvisor.Fit.BEST
@@ -695,6 +757,7 @@ final class StudioBridge {
             downloadEvent(entry.id, "done", entry.sizeBytes, entry.sizeBytes, null);
             notice(entry.name + " is ready.");
             if (ModelAdvisor.isEmbedder(entry)) useEmbedder(entry.id); // switch to it and embed existing documents
+            if (ModelAdvisor.isReranker(entry)) useReranker(entry.id); // nothing to re-index: used from the next question
         } catch (ModelDownloader.CancelledException e) {
             downloadingId = null;
             downloadEvent(entry.id, "cancelled", 0, entry.sizeBytes, null);
@@ -758,6 +821,8 @@ final class StudioBridge {
             String chunking = ai.getKnowledge().getChunking().getId();
             o.put("chunking", chunking);
             o.put("neighbors", ai.getKnowledge().getIncludeNeighbors());
+            o.put("documentsOnly", ai.getKnowledge().getDocumentsOnly());
+            o.put("answerDetail", ai.getKnowledge().getAnswerDetail().getId());
             int stale = 0;
             for (com.tune2ai.sdk.api.KnowledgeSource src : ai.getKnowledge().sourcesBlocking()) {
                 String used = src.getMetadata().get("chunking");
@@ -779,6 +844,17 @@ final class StudioBridge {
                         .put("downloading", e.id.equals(downloadingId)).put("recommended", e == recommended));
             }
             o.put("embedders", embedders);
+            // Offline rerankers: installed or not, which one answers questions now.
+            String rerankModel = ai.getKnowledge().rerankModel();
+            ModelAdvisor.Entry recommendedReranker = ModelAdvisor.recommendedReranker(mem.totalMem);
+            JSONArray rerankers = new JSONArray();
+            for (ModelAdvisor.Entry e : ModelAdvisor.RERANKERS) {
+                rerankers.put(new JSONObject().put("id", e.id).put("name", e.name).put("blurb", e.blurb).put("sizeBytes", e.sizeBytes)
+                        .put("installed", installed.contains(e.id)).put("active", e.id.equals(rerankModel))
+                        .put("downloading", e.id.equals(downloadingId)).put("recommended", e == recommendedReranker));
+            }
+            o.put("rerankers", rerankers);
+            o.put("rerank", ai.getKnowledge().getRerank());
             // Kept for older pages: the first embedder.
             o.put("embedder", new JSONObject().put("id", ModelAdvisor.EMBEDDER.id).put("name", ModelAdvisor.EMBEDDER.name)
                     .put("sizeBytes", ModelAdvisor.EMBEDDER.sizeBytes).put("installed", model != null)
@@ -806,6 +882,11 @@ final class StudioBridge {
                         .put("chunks", src.getChunks())
                         .put("characters", src.getCharacters())
                         .put("addedAt", src.getAddedAtMillis())
+                        .put("format", meta.containsKey("format") ? meta.get("format") : "")
+                        .put("units", meta.containsKey("units") ? meta.get("units") : "")
+                        .put("version", meta.containsKey("version") ? meta.get("version") : "1")
+                        .put("status", meta.containsKey("status") ? meta.get("status") : "indexed")
+                        .put("warnings", meta.containsKey("warnings") ? meta.get("warnings") : "")
                         .put("smart", src.getEmbeddingModel() != null));
             }
             o.put("sources", list);
@@ -1133,10 +1214,12 @@ final class StudioBridge {
                     msg.append(s.added == 1 ? "Added 1 document" : "Added " + s.added + " documents");
                 }
                 if (s.unchanged > 0) msg.append(", ").append(s.unchanged).append(" unchanged");
-                if (s.skipped > 0) msg.append(", skipped ").append(s.skipped).append(" (not text, or larger than 4 MB)");
+                if (s.skipped > 0) msg.append(", skipped ").append(s.skipped).append(" (not a supported document, empty, or too large)");
+                if (s.warnings > 0) msg.append(", ").append(s.warnings).append(" partly read");
                 if (s.pdfSkipped > 0) msg.append(", skipped ").append(s.pdfSkipped).append(" PDFs (reading PDFs needs Android 15)");
                 if (s.failed > 0) msg.append(", ").append(s.failed).append(" could not be read");
                 notice(msg + ".");
+                for (String note : s.notes) notice(note);
                 if (s.lastError != null) notice(s.lastError);
             } catch (Exception e) {
                 notice("Indexing failed: " + e.getMessage());
@@ -1240,7 +1323,8 @@ final class StudioBridge {
         String id = base.toLowerCase(Locale.ROOT);
         ModelAdvisor.Entry known = ModelAdvisor.find(id); // downloaded from the catalog: use its tidy name
         boolean embedder = known != null && ModelAdvisor.isEmbedder(known);
-        int context = embedder ? ModelAdvisor.embedderContext(known) : CONTEXT_LENGTH;
+        boolean reranker = known != null && ModelAdvisor.isReranker(known);
+        int context = embedder ? ModelAdvisor.embedderContext(known) : reranker ? ModelAdvisor.rerankerContext(known) : CONTEXT_LENGTH;
         return new ModelDescriptor(
                 id,
                 known != null ? known.name : base.replace('-', ' ').replace('_', ' '),
@@ -1248,7 +1332,7 @@ final class StudioBridge {
                 file.getPath(),
                 LlamaBackend.estimateMemoryBytes(file, context),
                 context,
-                Collections.singleton(embedder ? Task.EMBEDDING : Task.CHAT),
+                Collections.singleton(embedder ? Task.EMBEDDING : reranker ? Task.RERANK : Task.CHAT),
                 Collections.emptySet(),
                 "1");
     }

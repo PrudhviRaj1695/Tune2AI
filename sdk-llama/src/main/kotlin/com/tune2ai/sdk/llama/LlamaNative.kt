@@ -48,6 +48,15 @@ internal object LlamaNative {
     /** L2-normalised embedding of [text], truncated to the context length; null on failure. */
     @JvmStatic external fun embed(handle: Long, text: String): FloatArray?
 
+    /**
+     * Loads a reranking (cross-encoder) model: a context with rank pooling, where a question and a passage go in
+     * together and the classification head gives one relevance score. 0 on failure.
+     */
+    @JvmStatic external fun loadReranker(path: String, contextLength: Int, threads: Int, hardware: Int): Long
+
+    /** Relevance of [doc] to [query] (higher = better; usually a logit), or NaN on failure. The passage is truncated to fit. */
+    @JvmStatic external fun rerank(handle: Long, query: String, doc: String): Float
+
     @JvmStatic external fun cancel(handle: Long)
 
     @JvmStatic external fun free(handle: Long)
