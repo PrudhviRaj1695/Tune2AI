@@ -118,7 +118,7 @@ final class StudioBridge {
                     req.isNull("model") ? null : req.getString("model"),
                     req.isNull("backend") ? null : req.getString("backend"),
                     120_000L,
-                    req.optInt("maxTokens", 512),
+                    replyTokens(req.optInt("maxTokens", 512)),
                     (float) req.optDouble("temperature", 0.7),
                     null,
                     Collections.singletonMap("today", MainActivity.today()));
@@ -131,6 +131,16 @@ final class StudioBridge {
         } catch (JSONException e) {
             notice("Could not read the request: " + e.getMessage());
         }
+    }
+
+    /**
+     * A detailed answer from documents needs room to be written: with detail on and knowledge in use, the reply
+     * limit is at least this many tokens, whatever smaller value the page sent. Brief and balanced keep the page's value.
+     */
+    private int replyTokens(int requested) {
+        boolean detailed = ai.getKnowledge().getEnabled()
+                && ai.getKnowledge().getAnswerDetail() == com.tune2ai.sdk.api.AnswerDetail.DETAILED;
+        return detailed ? Math.max(requested, 768) : requested;
     }
 
     /** All tools, or (privacy guard) none that read personal data when a remote model runs the agent. */
@@ -163,6 +173,7 @@ final class StudioBridge {
         ai.getKnowledge().setPreferredEmbeddingModel(p.getString("embedder", null));
         ai.getKnowledge().setIncludeNeighbors(p.getBoolean("neighbors", false));
         ai.getKnowledge().setDocumentsOnly(p.getBoolean("documentsOnly", false));
+        ai.getKnowledge().setAnswerDetail(com.tune2ai.sdk.api.AnswerDetail.Companion.of(p.getString("answerDetail", "detailed")));
         ai.getKnowledge().setRerank(p.getBoolean("rerank", true));
         ai.getKnowledge().setPreferredRerankModel(p.getString("reranker", null));
         LlamaBackend.setHardware(p.getString("hardware", "auto"));
@@ -262,6 +273,14 @@ final class StudioBridge {
     public void setDocumentsOnly(boolean on) {
         ai.getKnowledge().setDocumentsOnly(on);
         settingsPrefs().edit().putBoolean("documentsOnly", on).apply();
+    }
+
+    /** How thorough answers from documents are: "brief", "balanced" or "detailed". */
+    @JavascriptInterface
+    public void setAnswerDetail(String id) {
+        com.tune2ai.sdk.api.AnswerDetail detail = com.tune2ai.sdk.api.AnswerDetail.Companion.of(id);
+        ai.getKnowledge().setAnswerDetail(detail);
+        settingsPrefs().edit().putString("answerDetail", detail.getId()).apply();
     }
 
     /** Chunking strategy for new documents, and neighbour expansion. "Apply" re-splits existing ones. */
@@ -740,6 +759,7 @@ final class StudioBridge {
             o.put("chunking", chunking);
             o.put("neighbors", ai.getKnowledge().getIncludeNeighbors());
             o.put("documentsOnly", ai.getKnowledge().getDocumentsOnly());
+            o.put("answerDetail", ai.getKnowledge().getAnswerDetail().getId());
             int stale = 0;
             for (com.tune2ai.sdk.api.KnowledgeSource src : ai.getKnowledge().sourcesBlocking()) {
                 String used = src.getMetadata().get("chunking");

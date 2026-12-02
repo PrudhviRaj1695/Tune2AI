@@ -41,6 +41,12 @@ class KnowledgeApi internal constructor(
     @Volatile var documentsOnly: Boolean = false
 
     /**
+     * How thorough answers from the documents are: [AnswerDetail.DETAILED] (default) retrieves a few more passages and
+     * asks for every relevant point, with the document each came from; [AnswerDetail.BRIEF] asks for the answer alone.
+     */
+    @Volatile var answerDetail: AnswerDetail = AnswerDetail.DETAILED
+
+    /**
      * Re-order the best passages with a reranking model ([Task.RERANK]) when one is registered: it reads the question
      * together with each passage, which is far more accurate than comparing vectors. Passages it judges irrelevant are
      * dropped. Without a registered reranker this does nothing. Default true.

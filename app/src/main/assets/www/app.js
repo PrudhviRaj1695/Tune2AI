@@ -379,6 +379,7 @@ function renderChunking(k) {
     </label>`).join("");
   $("#neighbors-switch").checked = !!k.neighbors;
   $("#documents-only-switch").checked = !!k.documentsOnly;
+  $("#answer-detail").value = k.answerDetail || "detailed";
   const stale = k.staleChunks || 0;
   $("#chunking-apply").hidden = !stale || !!k.indexing;
   $("#chunking-apply-text").textContent = `${stale} document${stale === 1 ? " was" : "s were"} split another way. Apply re-splits ${stale === 1 ? "it" : "them"} (and re-embeds), which can take a while.`;
@@ -397,6 +398,13 @@ $("#documents-only-switch").addEventListener("change", () => {
   if (live) bridge.setDocumentsOnly(on);
   else knowledge.documentsOnly = on;
   toast(on ? "Answers now come only from your documents." : "General knowledge allowed again.");
+});
+
+$("#answer-detail").addEventListener("change", () => {
+  const id = $("#answer-detail").value;
+  if (live) bridge.setAnswerDetail(id);
+  else knowledge.answerDetail = id;
+  toast(id === "detailed" ? "Answers from your documents will be thorough." : id === "brief" ? "Answers from your documents will be short." : "Answers give the key details.");
 });
 
 /* ---------- Connections: phone data (storage, messages, calendar, contacts, apps) as context ----------

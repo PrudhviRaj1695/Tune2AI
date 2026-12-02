@@ -1,5 +1,6 @@
 package com.tune2ai.sdk
 
+import com.tune2ai.sdk.api.AnswerDetail
 import com.tune2ai.sdk.api.ChatMessage
 import com.tune2ai.sdk.api.KnowledgeApi
 import com.tune2ai.sdk.api.RequestOptions
@@ -12,6 +13,7 @@ import com.tune2ai.sdk.services.prompt.PromptManager
 import com.tune2ai.sdk.services.rag.RagContextSource
 import com.tune2ai.sdk.services.rag.RagEngine
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -107,6 +109,45 @@ class RagAccuracyTest {
         // With a match, the answer-only rule is spelled out.
         val found = strict.fetch("how many days of annual leave", model)
         assertTrue(strict.render(found).contains("Answer only from these passages"))
+    }
+
+    @Test
+    fun aQuestionAboutTwoThingsFindsBothAnswers() = runTest {
+        val rag = engine()
+        corpus.forEach { (name, text) -> rag.add(name, name, text) }
+        val question = "What is the annual leave allowance and when must expense receipts be submitted?"
+        assertEquals(2, rag.subQuestions(question).size)
+        // Short questions are one idea and are never split.
+        assertTrue(rag.subQuestions("annual leave and sick leave").isEmpty())
+        val names = rag.retrieveAll(question, limit = 2).map { it.sourceName }
+        assertTrue("Leave Policy" in names)
+        assertTrue("Expense Policy" in names)
+    }
+
+    @Test
+    fun partsOfAQuestionNeverRepeatAPassage() = runTest {
+        val rag = engine()
+        corpus.forEach { (name, text) -> rag.add(name, name, text) }
+        val hits = rag.retrieveAll("What is the termination notice period and the payment terms in the Acme contract?", limit = 3)
+        assertEquals(hits.size, hits.map { it.sourceId to it.index }.distinct().size)
+        assertEquals("Vendor Contract Acme", hits.first().sourceName)
+    }
+
+    @Test
+    fun answerDetailChangesTheInstructionAndTheNumberOfPassages() = runTest {
+        val rag = engine()
+        corpus.forEach { (name, text) -> rag.add(name, name, text) }
+        val model = fakeModel()
+        val question = "what are the rules about leave"
+        fun render(detail: AnswerDetail): String {
+            val source = RagContextSource(rag, limit = { 1 }, detail = { detail })
+            return runBlocking { source.render(source.fetch(question, model)) }
+        }
+        assertTrue(render(AnswerDetail.BRIEF).contains("sentence or two"))
+        assertTrue(render(AnswerDetail.BALANCED).contains("key supporting details"))
+        assertTrue(render(AnswerDetail.DETAILED).contains("every relevant point"))
+        assertEquals(AnswerDetail.DETAILED, AnswerDetail.of(null))
+        assertEquals(AnswerDetail.BRIEF, AnswerDetail.of("brief"))
     }
 
     @Test
