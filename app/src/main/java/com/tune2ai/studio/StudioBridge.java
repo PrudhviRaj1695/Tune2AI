@@ -651,13 +651,18 @@ final class StudioBridge {
         long freeStorage = activity.getFilesDir().getUsableSpace();
         boolean supported = Arrays.asList(Build.SUPPORTED_ABIS).contains("arm64-v8a")
                 || Arrays.asList(Build.SUPPORTED_ABIS).contains("x86_64");
-        ModelAdvisor.Assessment assessment = null;
         boolean privateMode = settingsPrefs().getBoolean("privateMode", false);
-        for (ModelAdvisor.Assessment candidate : ModelAdvisor.assess(
-                mem.totalMem, mem.availMem, freeStorage, supported, gpuRunsQ4_0(), privateMode)) {
-            if (candidate.entry.id.equals(entry.id)) {
-                assessment = candidate;
-                break;
+        ModelAdvisor.Assessment assessment = null;
+        if (ModelAdvisor.isEmbedder(entry) || ModelAdvisor.isReranker(entry)) {
+            // Helper models are not in the chat catalog that assess() rates.
+            assessment = ModelAdvisor.assessHelper(entry, mem.totalMem, mem.availMem, freeStorage, supported, privateMode);
+        } else {
+            for (ModelAdvisor.Assessment candidate : ModelAdvisor.assess(
+                    mem.totalMem, mem.availMem, freeStorage, supported, gpuRunsQ4_0(), privateMode)) {
+                if (candidate.entry.id.equals(entry.id)) {
+                    assessment = candidate;
+                    break;
+                }
             }
         }
         if (assessment == null || (assessment.fit != ModelAdvisor.Fit.BEST

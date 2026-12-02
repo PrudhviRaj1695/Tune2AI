@@ -110,6 +110,28 @@ public class ModelAdvisorTest {
         assertEquals(1024, ModelAdvisor.rerankerContext(ModelAdvisor.BGE_RERANKER));
     }
 
+    /** Regression: helper models are not in the chat catalog, so assess() never rated them and downloads were refused. */
+    @Test
+    public void helperModelsCanBeDownloadedOnAnOrdinaryPhone() {
+        long total = 6_000_000_000L, avail = 3_000_000_000L, storage = 20_000_000_000L;
+        java.util.List<ModelAdvisor.Entry> helpers = new java.util.ArrayList<>(ModelAdvisor.EMBEDDERS);
+        helpers.addAll(ModelAdvisor.RERANKERS);
+        for (ModelAdvisor.Entry e : helpers) {
+            assertEquals(e.name, ModelAdvisor.Fit.FITS, ModelAdvisor.assessHelper(e, total, avail, storage, true, false).fit);
+        }
+    }
+
+    @Test
+    public void helperModelsAreRefusedWithAReasonWhenTheyCannotFit() {
+        ModelAdvisor.Entry e = ModelAdvisor.EMBEDDER;
+        assertEquals(ModelAdvisor.Fit.NO_STORAGE, ModelAdvisor.assessHelper(e, 6_000_000_000L, 3_000_000_000L, 100_000_000L, true, false).fit);
+        assertEquals(ModelAdvisor.Fit.UNSUPPORTED, ModelAdvisor.assessHelper(e, 6_000_000_000L, 3_000_000_000L, 20_000_000_000L, false, false).fit);
+        assertEquals(ModelAdvisor.Fit.TOO_LARGE, ModelAdvisor.assessHelper(ModelAdvisor.BGE_RERANKER, 6_000_000_000L, 100_000_000L, 20_000_000_000L, true, false).fit);
+        // Private mode allows open-source helpers and blocks the one with custom terms.
+        assertEquals(ModelAdvisor.Fit.FITS, ModelAdvisor.assessHelper(ModelAdvisor.EMBEDDER, 6_000_000_000L, 3_000_000_000L, 20_000_000_000L, true, true).fit);
+        assertEquals(ModelAdvisor.Fit.UNSUPPORTED, ModelAdvisor.assessHelper(ModelAdvisor.GEMMA, 6_000_000_000L, 3_000_000_000L, 20_000_000_000L, true, true).fit);
+    }
+
     private static String best(long totalRam) {
         return bestOf(ModelAdvisor.assess(totalRam, PLENTY, true));
     }

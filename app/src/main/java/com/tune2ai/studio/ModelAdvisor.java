@@ -88,7 +88,7 @@ final class ModelAdvisor {
     static final Entry NOMIC = new Entry("Nomic Embed v1.5", "nomic-ai/nomic-embed-text-v1.5-GGUF",
             "nomic-embed-text-v1.5.Q8_0.gguf", 146_146_432L, "More accurate English search; reads longer passages.");
     static final Entry GEMMA = new Entry("EmbeddingGemma 300M", "ggml-org/embeddinggemma-300M-GGUF",
-            "embeddinggemma-300M-Q8_0.gguf", 333_590_944L, "Best quality. 100+ languages, including Hindi, Telugu, and Tamil.");
+            "embeddinggemma-300M-Q8_0.gguf", 333_590_944L, "Best quality. 100+ languages, including Hindi, Telugu, and Tamil.", false); // Gemma terms of use: not OSI open source
     static final List<Entry> EMBEDDERS = Collections.unmodifiableList(Arrays.asList(EMBEDDER, NOMIC, GEMMA));
 
     /**
@@ -206,6 +206,29 @@ final class ModelAdvisor {
     static List<Assessment> assess(long totalRamBytes, long availableRamBytes, long freeStorageBytes,
             boolean supportedAbi) {
         return assess(totalRamBytes, availableRamBytes, freeStorageBytes, supportedAbi, false, false);
+    }
+
+    /**
+     * Whether a helper model (embedder or reranker) can be downloaded here. {@link #assess} only rates chat models,
+     * so these have their own check: the same limits (processor, memory, free storage, Private mode), but no
+     * "best for this phone" pick.
+     */
+    static Assessment assessHelper(Entry e, long totalRamBytes, long availableRamBytes, long freeStorageBytes,
+            boolean supportedAbi, boolean privateMode) {
+        long budget = Math.min((long) (totalRamBytes * RAM_BUDGET), availableRamBytes);
+        if (privateMode && !e.openSource) {
+            return new Assessment(e, Fit.UNSUPPORTED, "Disabled in Private mode (non-open source license).");
+        }
+        if (!supportedAbi) {
+            return new Assessment(e, Fit.UNSUPPORTED, "This phone's processor type is not supported (needs 64-bit ARM or x86).");
+        }
+        if (e.memoryBytes() > budget) {
+            return new Assessment(e, Fit.TOO_LARGE, "Needs about " + gb(e.memoryBytes()) + " RAM; " + gb(availableRamBytes) + " RAM available.");
+        }
+        if (e.sizeBytes + STORAGE_RESERVE > freeStorageBytes) {
+            return new Assessment(e, Fit.NO_STORAGE, "Needs " + gb(e.sizeBytes + STORAGE_RESERVE) + " of free storage; " + gb(freeStorageBytes) + " is free.");
+        }
+        return new Assessment(e, Fit.FITS, "Uses about " + gb(e.memoryBytes()) + " of RAM.");
     }
 
     /** Files above this are never recommended (7B/8B: a few words a second on a phone). */
