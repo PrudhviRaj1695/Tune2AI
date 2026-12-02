@@ -373,6 +373,7 @@ function renderChunking(k) {
       <span><strong>${name}</strong><small>${about}</small></span>
     </label>`).join("");
   $("#neighbors-switch").checked = !!k.neighbors;
+  $("#documents-only-switch").checked = !!k.documentsOnly;
   const stale = k.staleChunks || 0;
   $("#chunking-apply").hidden = !stale || !!k.indexing;
   $("#chunking-apply-text").textContent = `${stale} document${stale === 1 ? " was" : "s were"} split another way. Apply re-splits ${stale === 1 ? "it" : "them"} (and re-embeds), which can take a while.`;
@@ -386,6 +387,12 @@ function saveChunking() {
 }
 $("#chunking-list").addEventListener("change", saveChunking);
 $("#neighbors-switch").addEventListener("change", saveChunking);
+$("#documents-only-switch").addEventListener("change", () => {
+  const on = $("#documents-only-switch").checked;
+  if (live) bridge.setDocumentsOnly(on);
+  else knowledge.documentsOnly = on;
+  toast(on ? "Answers now come only from your documents." : "General knowledge allowed again.");
+});
 
 /* ---------- Connections: phone data (storage, messages, calendar, contacts, apps) as context ----------
    Each connection is read by StudioBridge/Connections.java and indexed into the same knowledge index

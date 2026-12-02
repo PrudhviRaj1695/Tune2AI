@@ -162,6 +162,7 @@ final class StudioBridge {
         ai.getKnowledge().setChunking(com.tune2ai.sdk.services.rag.ChunkingStrategy.of(p.getString("chunking", "auto")));
         ai.getKnowledge().setPreferredEmbeddingModel(p.getString("embedder", null));
         ai.getKnowledge().setIncludeNeighbors(p.getBoolean("neighbors", false));
+        ai.getKnowledge().setDocumentsOnly(p.getBoolean("documentsOnly", false));
         LlamaBackend.setHardware(p.getString("hardware", "auto"));
         String prompt = p.getString("prompt", null);
         if (prompt != null) registerPrompt(prompt, p.getInt("promptVersion", FIRST_CUSTOM_VERSION));
@@ -233,6 +234,13 @@ final class StudioBridge {
         ai.getPrivacy().setRedactSensitive(redact);
         ai.getPrivacy().setPersonalContextWithRemote(remoteContext);
         settingsPrefs().edit().putBoolean("redact", redact).putBoolean("remoteContext", remoteContext).apply();
+    }
+
+    /** Answer only from the documents: with no match, say so instead of using general knowledge. */
+    @JavascriptInterface
+    public void setDocumentsOnly(boolean on) {
+        ai.getKnowledge().setDocumentsOnly(on);
+        settingsPrefs().edit().putBoolean("documentsOnly", on).apply();
     }
 
     /** Chunking strategy for new documents, and neighbour expansion. "Apply" re-splits existing ones. */
@@ -709,6 +717,7 @@ final class StudioBridge {
             String chunking = ai.getKnowledge().getChunking().getId();
             o.put("chunking", chunking);
             o.put("neighbors", ai.getKnowledge().getIncludeNeighbors());
+            o.put("documentsOnly", ai.getKnowledge().getDocumentsOnly());
             int stale = 0;
             for (com.tune2ai.sdk.api.KnowledgeSource src : ai.getKnowledge().sourcesBlocking()) {
                 String used = src.getMetadata().get("chunking");

@@ -73,7 +73,7 @@ class Tune2AI private constructor(
         ContextManager(
             prompts,
             defaultTemplate,
-            sources = contextSources + RagContextSource(rag, { knowledge.passagesPerAnswer }, { knowledge.minSimilarity }, { knowledge.includeNeighbors }, { knowledge.enabled }),
+            sources = contextSources + RagContextSource(rag, { knowledge.passagesPerAnswer }, { knowledge.minSimilarity }, { knowledge.includeNeighbors }, { knowledge.documentsOnly }, { knowledge.enabled }),
             privacy = privacy,
             contextInLatestMessage = contextInLatestMessage,
             contextBudgetTokens = contextBudgetTokens,

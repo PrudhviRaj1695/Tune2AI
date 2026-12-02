@@ -33,6 +33,13 @@ class KnowledgeApi internal constructor(
     /** Adds the passage before and after each match, for more surrounding context. Off by default. */
     @Volatile var includeNeighbors: Boolean = false
 
+    /**
+     * Answer only from the documents. When no passage matches a question, the model is told so and must say it
+     * could not find the answer, instead of answering from what it learned in training. Use it for documents that
+     * are the only source of truth (policies, contracts, internal runbooks). Default false.
+     */
+    @Volatile var documentsOnly: Boolean = false
+
     /** How new documents are split into passages; [rechunk] applies a change to existing ones. */
     var chunking: ChunkingStrategy
         get() = engine.chunking
@@ -70,6 +77,20 @@ class KnowledgeApi internal constructor(
     suspend fun search(query: String, limit: Int = passagesPerAnswer): List<RetrievedChunk> {
         ready.await()
         return engine.retrieve(query, limit, minSimilarity, includeNeighbors)
+    }
+
+    /**
+     * Measures how well search finds the right passage, on questions you know the answer to: run it after changing
+     * documents, chunking, or the embedding model, and compare [RetrievalReport.hitRate] and [RetrievalReport.mrr].
+     * Uses the same search a chat request uses, with [k] passages per question.
+     */
+    suspend fun evaluate(cases: List<RetrievalCase>, k: Int = passagesPerAnswer): RetrievalReport {
+        ready.await()
+        return RetrievalReport(k, cases.map { case ->
+            val hits = engine.retrieve(case.question, k, minSimilarity, includeNeighbors)
+            val rank = hits.indexOfFirst { case.matches(it) }.takeIf { it >= 0 }?.plus(1)
+            RetrievalCaseResult(case, rank, hits.firstOrNull()?.ref)
+        })
     }
 
     /** The passage behind a reference from a request trace, e.g. "notes.md#2" (see [RetrievedChunk.ref]). */

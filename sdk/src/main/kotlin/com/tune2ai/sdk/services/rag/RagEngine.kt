@@ -192,15 +192,30 @@ class RagEngine(
         keyword.forEachIndexed { rank, k -> fused[k] = (fused[k] ?: 0f) + 1f / (RRF_K + rank + 1) }
         val fusedOrder = fused.entries.sortedByDescending { it.value }.map { it.key }
         // 4. Re-score the top candidates. Rank fusion only sees positions, so a passage that is a near-tie on
-        // meaning but answers every word of the question can sit 4th and be cut. Blend the actual similarity with
-        // how much of the question each passage covers.
+        // meaning but answers every word of the question can sit 4th and be cut. Blend what each signal says:
+        // meaning (cosine), how much of the question the passage covers, and whether the question's words appear
+        // next to each other in it ("safe code" in "the safe code is..."), which separates the passage that
+        // answers from one that merely mentions the same words.
         val head = fusedOrder.take(RERANK_DEPTH)
-        val reranked = if (!semanticRan || head.size < 2) head else {
+        val reranked = if (head.size < 2) head else {
+            val queryTerms = terms(query)
+            val pairs = queryTerms.zipWithNext().toSet()
+            fun phrase(c: IndexedChunk): Float {
+                if (pairs.isEmpty()) return 0f
+                val seen = terms(c.text).zipWithNext().toHashSet()
+                return pairs.count { it in seen }.toFloat() / pairs.size
+            }
             val span = (bestCosine - floor).coerceAtLeast(0.01f)
             fun blended(k: String): Float {
-                val meaning = (((cosines[k] ?: floor) - floor) / span).coerceIn(0f, 1f)
-                val words = keywordByChunk[byKey.getValue(k)]?.coverage ?: 0f
-                return MEANING_WEIGHT * meaning + (1 - MEANING_WEIGHT) * words
+                val c = byKey.getValue(k)
+                val words = keywordByChunk[c]?.coverage ?: 0f
+                return if (semanticRan) {
+                    val meaning = (((cosines[k] ?: floor) - floor) / span).coerceIn(0f, 1f)
+                    0.55f * meaning + 0.25f * words + 0.20f * phrase(c)
+                } else {
+                    val bm25 = (keywordByChunk[c]?.score ?: 0f) / topBm25
+                    0.50f * bm25 + 0.25f * words + 0.25f * phrase(c)
+                }
             }
             head.sortedByDescending(::blended)
         }
@@ -210,7 +225,10 @@ class RagEngine(
         val manySources = ranked.map { it.sourceId }.distinct().size > 1
         val perSource = HashMap<String, Int>()
         val seenParents = HashSet<String>()
+        val seenText = HashSet<String>()
         val picked = ranked.filter { c ->
+            // Copies of one text (a document saved twice, an export next to its original) count once.
+            if (!seenText.add(c.text.lowercase().replace(Regex("\\s+"), " ").trim())) return@filter false
             // Children of one parent share a passage: a second hit adds nothing new.
             if (c.parent != null && !seenParents.add("${c.sourceId}\u0000${c.parent}")) return@filter false
             val n = perSource.getOrDefault(c.sourceId, 0)
@@ -300,7 +318,6 @@ class RagEngine(
         /** Semantic hits more than this below the best match are left out. */
         private const val RELATIVE_COSINE_GAP = 0.12f
         private const val RERANK_DEPTH = 10
-        private const val MEANING_WEIGHT = 0.7f
 
         private val STOP_WORDS = setOf(
             "a", "about", "an", "and", "any", "are", "as", "at", "be", "by", "can", "could", "did", "do", "does", "for",
@@ -313,7 +330,7 @@ class RagEngine(
         )
 
         internal fun terms(text: String): List<String> =
-            Regex("[\\p{L}\\p{N}]+").findAll(text.lowercase()).map { it.value }.filter { it.length > 1 && it !in STOP_WORDS }.map(::stem).toList()
+            Regex("[\\p{L}\\p{N}]+").findAll(text.lowercase()).map { it.value }.filter { (it.length > 1 || it[0].isDigit()) && it !in STOP_WORDS }.map(::stem).toList()
 
         /**
          * Light English suffix folding so "messages" finds "message" and "called" finds "call".
@@ -385,7 +402,8 @@ class RagContextSource(
     private val limit: () -> Int = { 3 },
     private val minSimilarity: () -> Float = { RagEngine.MIN_COSINE },
     private val neighbors: () -> Boolean = { false },
-    private val enabled: () -> Boolean = { true },
+    private val documentsOnly: () -> Boolean = { false },
+    private val enabled: () -> Boolean = { true }, // last, so a trailing lambda still means "enabled"
 ) : ContextSource {
     override val name = "rag"
 
@@ -399,14 +417,33 @@ class RagContextSource(
         } catch (e: Exception) {
             emptyList()
         }
+        // Documents-only: when nothing matches a real question, say so to the model. Staying silent lets it answer
+        // from general knowledge, which for a question about the user's own documents is a confident invention.
+        if (hits.isEmpty() && documentsOnly() && RagEngine.terms(query).isNotEmpty()) {
+            return listOf(ContextItem(NO_MATCH, "No passage in the user's documents matches this question."))
+        }
         return hits.mapIndexed { i, c ->
             val where = listOfNotNull(c.sourceName, c.section).joinToString(" › ")
             ContextItem(c.ref, "[${i + 1}] $where\n${c.text}")
         }
     }
 
-    override fun render(items: List<ContextItem>): String =
-        "Passages from the user's own documents, most relevant first. Use them when they answer the question " +
-            "and cite each one you use like [1]. If they do not contain the answer, say so instead of guessing.\n\n" +
-            items.joinToString("\n\n") { it.text }
+    override fun render(items: List<ContextItem>): String {
+        if (items.singleOrNull()?.ref == NO_MATCH) {
+            return items.single().text + " Tell the user you could not find this in their documents, and say what you would need " +
+                "(a document, a name, a date). Do not answer from general knowledge or guess."
+        }
+        val rule = if (documentsOnly()) {
+            "Answer only from these passages: quote the exact figure, name, or date they give and cite the passage like [1]. " +
+                "If they do not contain the answer, say you could not find it in the user's documents; do not use outside knowledge."
+        } else {
+            "Use them when they answer the question and cite each one you use like [1]. If they do not contain the answer, " +
+                "say so instead of guessing."
+        }
+        return "Passages from the user's own documents, most relevant first. $rule\n\n" + items.joinToString("\n\n") { it.text }
+    }
+
+    private companion object {
+        const val NO_MATCH = "none"
+    }
 }

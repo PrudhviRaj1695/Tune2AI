@@ -9,6 +9,7 @@ import com.tune2ai.sdk.api.Tune2AIException.InvalidRequest
 import com.tune2ai.sdk.core.AssembledContext
 import com.tune2ai.sdk.core.ContextAssembler
 import com.tune2ai.sdk.services.prompt.PromptManager
+import com.tune2ai.sdk.services.rag.RagEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -115,9 +116,10 @@ class ContextManager(
                             kept += item
                             room -= cost
                         }
-                        // The best item of a source is cut to fit rather than dropped when a useful part fits.
-                        kept.isEmpty() && room >= MIN_USEFUL_ITEM_TOKENS -> {
-                            kept += item.copy(text = cut(item.text, room - ITEM_OVERHEAD))
+                        // An item that does not fit whole is cut to the sentences that answer the question rather
+                        // than dropped, when a useful part fits.
+                        room >= MIN_USEFUL_ITEM_TOKENS -> {
+                            kept += item.copy(text = focus(item.text, searchQuery, room - ITEM_OVERHEAD))
                             room = 0
                         }
                         else -> omitted += "${source.name}:${item.ref}"
@@ -186,6 +188,37 @@ class ContextManager(
     }
 
     private fun tokens(message: ChatMessage) = countTokens(message.content) + MESSAGE_OVERHEAD
+
+    /**
+     * Fits [text] into [maxTokens] by keeping the sentences that best match [query], in their original order, with
+     * "…" where text was left out. The first line (a passage's "[1] file › section" label) always stays. Cutting
+     * from the start instead would lose the answer whenever it sits in the second half of a long passage.
+     * With nothing matching, falls back to the start of the text.
+     */
+    private fun focus(text: String, query: String, maxTokens: Int): String {
+        val queryTerms = RagEngine.terms(query).toSet()
+        val units = text.split(Regex("(?<=[.!?])\\s+|\\n+")).filter { it.isNotBlank() }
+        if (queryTerms.isEmpty() || units.size < 3) return cut(text, maxTokens)
+        val scores = units.map { u -> RagEngine.terms(u).toSet().count { it in queryTerms } }
+        if (scores.drop(1).all { it == 0 }) return cut(text, maxTokens)
+        val keep = sortedSetOf(0)
+        var used = countTokens(units[0])
+        // Best-matching sentences first; equal scores keep document order, so the zero-score tail fills the rest.
+        for (i in units.indices.drop(1).sortedWith(compareByDescending<Int> { scores[it] }.thenBy { it })) {
+            val cost = countTokens(units[i]) + 1
+            if (used + cost > maxTokens - 2) continue
+            keep += i
+            used += cost
+        }
+        val out = StringBuilder(units[0])
+        var previous = 0
+        for (i in keep.drop(1)) {
+            out.append(if (i == previous + 1) (if (text.contains("\n" + units[i])) "\n" else " ") else " … ").append(units[i])
+            previous = i
+        }
+        if (previous < units.lastIndex) out.append(" …")
+        return out.toString()
+    }
 
     /** Roughly the first [maxTokens] tokens of [text], ending at a word. */
     private fun cut(text: String, maxTokens: Int): String {
