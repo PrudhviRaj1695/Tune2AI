@@ -4,7 +4,7 @@ import kotlinx.serialization.Serializable
 
 /** What a model can be used for. Routing matches requests to models by task. */
 @Serializable
-enum class Task { CHAT, TOOL_CALLING, EMBEDDING }
+enum class Task { CHAT, TOOL_CALLING, EMBEDDING, RERANK }
 
 /**
  * A model the application makes available to the SDK (open decision 2: the app supplies the catalog).

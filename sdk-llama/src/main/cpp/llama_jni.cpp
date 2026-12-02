@@ -488,6 +488,86 @@ Java_com_tune2ai_sdk_llama_LlamaNative_loadEmbedder(JNIEnv * env, jclass, jstrin
     return reinterpret_cast<jlong>(s);
 }
 
+// Reranking models (cross-encoders): a context with rank pooling. A question and a passage go in together as one
+// sequence and the model's classification head gives one relevance score. n_batch = n_ubatch = n_ctx for the same
+// reason as embedders: a non-causal model must see the whole pair in one ubatch.
+JNIEXPORT jlong JNICALL
+Java_com_tune2ai_sdk_llama_LlamaNative_loadReranker(JNIEnv * env, jclass, jstring path, jint n_ctx, jint n_threads, jint hardware) {
+    Session * s = open_session(str(env, path), hardware, [&](llama_model *) {
+        auto cparams = llama_context_default_params();
+        cparams.n_ctx = (uint32_t) n_ctx;
+        cparams.n_batch = (uint32_t) n_ctx;
+        cparams.n_ubatch = (uint32_t) n_ctx;
+        cparams.n_threads = n_threads;
+        cparams.n_threads_batch = n_threads;
+        cparams.embeddings = true;
+        cparams.pooling_type = LLAMA_POOLING_TYPE_RANK;
+        return cparams;
+    });
+    if (!s) return 0;
+    llama_set_abort_callback(s->ctx, [](void * data) { return session(reinterpret_cast<jlong>(data))->cancel.load(); }, s);
+    return reinterpret_cast<jlong>(s);
+}
+
+// Relevance of one passage to a question. The pair is laid out the way the model was trained on:
+// [BOS] question [EOS] [SEP] passage [SEP]/[EOS], using only the special tokens this vocabulary adds. A passage that
+// does not fit is cut at the end; the question is kept (cut only if it alone would fill half the context).
+// Returns NaN on failure.
+JNIEXPORT jfloat JNICALL
+Java_com_tune2ai_sdk_llama_LlamaNative_rerank(JNIEnv * env, jclass, jlong handle, jstring query_j, jstring doc_j) {
+    Session * s = session(handle);
+    s->cancel.store(false);
+    const llama_vocab * vocab = llama_model_get_vocab(s->model);
+    auto tokenize = [&](const std::string & text) {
+        const int32_t n = -llama_tokenize(vocab, text.c_str(), (int32_t) text.size(), nullptr, 0, false, false);
+        std::vector<llama_token> out(std::max<int32_t>(n, 0));
+        if (n > 0 && llama_tokenize(vocab, text.c_str(), (int32_t) text.size(), out.data(), n, false, false) < 0) out.clear();
+        return out;
+    };
+    std::vector<llama_token> query = tokenize(str(env, query_j));
+    std::vector<llama_token> doc = tokenize(str(env, doc_j));
+    if (query.empty() || doc.empty()) return NAN;
+
+    std::vector<llama_token> head, mid, tail;
+    if (llama_vocab_get_add_bos(vocab)) head.push_back(llama_vocab_bos(vocab));
+    if (llama_vocab_get_add_eos(vocab)) mid.push_back(llama_vocab_eos(vocab));
+    if (llama_vocab_get_add_sep(vocab)) mid.push_back(llama_vocab_sep(vocab));
+    if (llama_vocab_get_add_sep(vocab)) tail.push_back(llama_vocab_sep(vocab));
+    else if (llama_vocab_get_add_eos(vocab)) tail.push_back(llama_vocab_eos(vocab));
+
+    const int32_t limit = (int32_t) std::min(llama_n_ctx(s->ctx), llama_n_batch(s->ctx));
+    const int32_t specials = (int32_t) (head.size() + mid.size() + tail.size());
+    if ((int32_t) query.size() > limit / 2) query.resize(limit / 2);
+    const int32_t room = limit - specials - (int32_t) query.size();
+    if (room <= 0) return NAN;
+    if ((int32_t) doc.size() > room) doc.resize(room);
+
+    std::vector<llama_token> tokens;
+    tokens.reserve(limit);
+    tokens.insert(tokens.end(), head.begin(), head.end());
+    tokens.insert(tokens.end(), query.begin(), query.end());
+    tokens.insert(tokens.end(), mid.begin(), mid.end());
+    tokens.insert(tokens.end(), doc.begin(), doc.end());
+    tokens.insert(tokens.end(), tail.begin(), tail.end());
+
+    llama_memory_clear(llama_get_memory(s->ctx), true); // each pair is independent
+    llama_batch_ext * batch = llama_batch_ext_init(s->ctx);
+    for (int32_t i = 0; i < (int32_t) tokens.size(); ++i) {
+        const int32_t idx = llama_batch_ext_add_token(batch, 0, tokens[i]);
+        const llama_pos pos = i;
+        llama_batch_ext_set_pos(batch, idx, &pos);
+        llama_batch_ext_set_output_embd(batch, idx, true);
+    }
+    const int32_t rc = safe_process(s, batch);
+    llama_batch_ext_free(batch);
+    if (rc != 0) {
+        __android_log_print(ANDROID_LOG_WARN, TAG, "rerank failed (rc=%d, %d tokens)", rc, (int) tokens.size());
+        return NAN;
+    }
+    const float * score = llama_get_embeddings_seq(s->ctx, 0); // rank pooling: float[n_cls_out], the first is the relevance
+    return score ? score[0] : NAN;
+}
+
 // One L2-normalised embedding for text, truncated to the context length. Null on failure.
 JNIEXPORT jfloatArray JNICALL
 Java_com_tune2ai_sdk_llama_LlamaNative_embed(JNIEnv * env, jclass, jlong handle, jstring text_j) {

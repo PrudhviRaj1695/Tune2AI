@@ -163,6 +163,8 @@ final class StudioBridge {
         ai.getKnowledge().setPreferredEmbeddingModel(p.getString("embedder", null));
         ai.getKnowledge().setIncludeNeighbors(p.getBoolean("neighbors", false));
         ai.getKnowledge().setDocumentsOnly(p.getBoolean("documentsOnly", false));
+        ai.getKnowledge().setRerank(p.getBoolean("rerank", true));
+        ai.getKnowledge().setPreferredRerankModel(p.getString("reranker", null));
         LlamaBackend.setHardware(p.getString("hardware", "auto"));
         String prompt = p.getString("prompt", null);
         if (prompt != null) registerPrompt(prompt, p.getInt("promptVersion", FIRST_CUSTOM_VERSION));
@@ -234,6 +236,25 @@ final class StudioBridge {
         ai.getPrivacy().setRedactSensitive(redact);
         ai.getPrivacy().setPersonalContextWithRemote(remoteContext);
         settingsPrefs().edit().putBoolean("redact", redact).putBoolean("remoteContext", remoteContext).apply();
+    }
+
+    /** Makes [id] the reranking model and turns reranking on. Takes effect on the next question; nothing is re-indexed. */
+    @JavascriptInterface
+    public void useReranker(String id) {
+        ModelAdvisor.Entry entry = ModelAdvisor.find(id);
+        if (entry == null || !ModelAdvisor.isReranker(entry)) return;
+        ai.getKnowledge().setPreferredRerankModel(id);
+        ai.getKnowledge().setRerank(true);
+        settingsPrefs().edit().putString("reranker", id).putBoolean("rerank", true).apply();
+        knowledgeChanged();
+    }
+
+    /** Turns reranking on or off. With it off, installed rerankers stay on the phone but are not used. */
+    @JavascriptInterface
+    public void setRerank(boolean on) {
+        ai.getKnowledge().setRerank(on);
+        settingsPrefs().edit().putBoolean("rerank", on).apply();
+        knowledgeChanged();
     }
 
     /** Answer only from the documents: with no match, say so instead of using general knowledge. */
@@ -654,6 +675,7 @@ final class StudioBridge {
             downloadEvent(entry.id, "done", entry.sizeBytes, entry.sizeBytes, null);
             notice(entry.name + " is ready.");
             if (ModelAdvisor.isEmbedder(entry)) useEmbedder(entry.id); // switch to it and embed existing documents
+            if (ModelAdvisor.isReranker(entry)) useReranker(entry.id); // nothing to re-index: used from the next question
         } catch (ModelDownloader.CancelledException e) {
             downloadingId = null;
             downloadEvent(entry.id, "cancelled", 0, entry.sizeBytes, null);
@@ -739,6 +761,17 @@ final class StudioBridge {
                         .put("downloading", e.id.equals(downloadingId)).put("recommended", e == recommended));
             }
             o.put("embedders", embedders);
+            // Offline rerankers: installed or not, which one answers questions now.
+            String rerankModel = ai.getKnowledge().rerankModel();
+            ModelAdvisor.Entry recommendedReranker = ModelAdvisor.recommendedReranker(mem.totalMem);
+            JSONArray rerankers = new JSONArray();
+            for (ModelAdvisor.Entry e : ModelAdvisor.RERANKERS) {
+                rerankers.put(new JSONObject().put("id", e.id).put("name", e.name).put("blurb", e.blurb).put("sizeBytes", e.sizeBytes)
+                        .put("installed", installed.contains(e.id)).put("active", e.id.equals(rerankModel))
+                        .put("downloading", e.id.equals(downloadingId)).put("recommended", e == recommendedReranker));
+            }
+            o.put("rerankers", rerankers);
+            o.put("rerank", ai.getKnowledge().getRerank());
             // Kept for older pages: the first embedder.
             o.put("embedder", new JSONObject().put("id", ModelAdvisor.EMBEDDER.id).put("name", ModelAdvisor.EMBEDDER.name)
                     .put("sizeBytes", ModelAdvisor.EMBEDDER.sizeBytes).put("installed", model != null)
@@ -1200,7 +1233,8 @@ final class StudioBridge {
         String id = base.toLowerCase(Locale.ROOT);
         ModelAdvisor.Entry known = ModelAdvisor.find(id); // downloaded from the catalog: use its tidy name
         boolean embedder = known != null && ModelAdvisor.isEmbedder(known);
-        int context = embedder ? ModelAdvisor.embedderContext(known) : CONTEXT_LENGTH;
+        boolean reranker = known != null && ModelAdvisor.isReranker(known);
+        int context = embedder ? ModelAdvisor.embedderContext(known) : reranker ? ModelAdvisor.rerankerContext(known) : CONTEXT_LENGTH;
         return new ModelDescriptor(
                 id,
                 known != null ? known.name : base.replace('-', ' ').replace('_', ' '),
@@ -1208,7 +1242,7 @@ final class StudioBridge {
                 file.getPath(),
                 LlamaBackend.estimateMemoryBytes(file, context),
                 context,
-                Collections.singleton(embedder ? Task.EMBEDDING : Task.CHAT),
+                Collections.singleton(embedder ? Task.EMBEDDING : reranker ? Task.RERANK : Task.CHAT),
                 Collections.emptySet(),
                 "1");
     }

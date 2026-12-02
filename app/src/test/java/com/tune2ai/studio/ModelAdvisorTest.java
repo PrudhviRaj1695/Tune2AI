@@ -95,6 +95,21 @@ public class ModelAdvisorTest {
         assertEquals(2048, ModelAdvisor.embedderContext(ModelAdvisor.GEMMA));
     }
 
+    @Test
+    public void rerankersAreCatalogedButNeverChatModelsOrEmbedders() {
+        assertEquals(ModelAdvisor.JINA_RERANKER, ModelAdvisor.find("jina-reranker-v1-turbo-en-q8_0"));
+        assertEquals(ModelAdvisor.BGE_RERANKER, ModelAdvisor.find("bge-reranker-v2-m3-q4_k_m"));
+        for (ModelAdvisor.Entry r : ModelAdvisor.RERANKERS) {
+            assertTrue(ModelAdvisor.isReranker(r));
+            assertTrue(!ModelAdvisor.isEmbedder(r));
+            assertTrue(r.url.startsWith("https://huggingface.co/gpustack/"));
+            assertTrue(!ModelAdvisor.CATALOG.contains(r));
+        }
+        assertEquals(41_719_968L, ModelAdvisor.JINA_RERANKER.sizeBytes);
+        assertEquals(ModelAdvisor.JINA_RERANKER, ModelAdvisor.recommendedReranker(16_000_000_000L));
+        assertEquals(1024, ModelAdvisor.rerankerContext(ModelAdvisor.BGE_RERANKER));
+    }
+
     private static String best(long totalRam) {
         return bestOf(ModelAdvisor.assess(totalRam, PLENTY, true));
     }

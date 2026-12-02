@@ -40,6 +40,23 @@ class KnowledgeApi internal constructor(
      */
     @Volatile var documentsOnly: Boolean = false
 
+    /**
+     * Re-order the best passages with a reranking model ([Task.RERANK]) when one is registered: it reads the question
+     * together with each passage, which is far more accurate than comparing vectors. Passages it judges irrelevant are
+     * dropped. Without a registered reranker this does nothing. Default true.
+     */
+    var rerank: Boolean
+        get() = engine.rerank
+        set(value) { engine.rerank = value }
+
+    /** Reranking model to prefer when several are registered (a model id); null lets the router choose. */
+    var preferredRerankModel: String?
+        get() = engine.preferredRerankModel
+        set(value) { engine.preferredRerankModel = value }
+
+    /** Id of the reranking model searches use now, or null when none is registered or [rerank] is off. */
+    fun rerankModel(): String? = engine.rerankModel()
+
     /** How new documents are split into passages; [rechunk] applies a change to existing ones. */
     var chunking: ChunkingStrategy
         get() = engine.chunking

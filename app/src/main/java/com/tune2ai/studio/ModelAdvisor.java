@@ -91,6 +91,31 @@ final class ModelAdvisor {
             "embeddinggemma-300M-Q8_0.gguf", 333_590_944L, "Best quality. 100+ languages, including Hindi, Telugu, and Tamil.");
     static final List<Entry> EMBEDDERS = Collections.unmodifiableList(Arrays.asList(EMBEDDER, NOMIC, GEMMA));
 
+    /**
+     * Offline rerankers (cross-encoders) for the Sources tab. After search finds candidates, a reranker reads the
+     * question together with each passage and re-orders them by how well they answer it. Run on llama.cpp (rank
+     * pooling). Sizes and file names checked against Hugging Face.
+     */
+    static final Entry JINA_RERANKER = new Entry("Jina Reranker v1 Turbo", "gpustack/jina-reranker-v1-turbo-en-GGUF",
+            "jina-reranker-v1-turbo-en-Q8_0.gguf", 41_719_968L, "Fastest. English. Re-orders results in well under a second.");
+    static final Entry BGE_RERANKER = new Entry("BGE Reranker v2 M3", "gpustack/bge-reranker-v2-m3-GGUF",
+            "bge-reranker-v2-m3-Q4_K_M.gguf", 438_376_864L, "Most accurate. 100+ languages, including Hindi, Telugu, and Tamil. Slower on phones.");
+    static final List<Entry> RERANKERS = Collections.unmodifiableList(Arrays.asList(JINA_RERANKER, BGE_RERANKER));
+
+    static boolean isReranker(Entry e) {
+        return RERANKERS.contains(e);
+    }
+
+    /** Input length rerankers are loaded with: the question plus a passage of a few hundred tokens. */
+    static int rerankerContext(Entry e) {
+        return 1024;
+    }
+
+    /** The reranker to suggest: the small one. Reranking happens on every question, so speed matters more than the last bit of accuracy. */
+    static Entry recommendedReranker(long totalRamBytes) {
+        return JINA_RERANKER;
+    }
+
     static boolean isEmbedder(Entry e) {
         return EMBEDDERS.contains(e);
     }
@@ -211,6 +236,7 @@ final class ModelAdvisor {
     static Entry find(String id) {
         for (Entry e : CATALOG) if (e.id.equals(id)) return e;
         for (Entry e : EMBEDDERS) if (e.id.equals(id)) return e;
+        for (Entry e : RERANKERS) if (e.id.equals(id)) return e;
         return null;
     }
 

@@ -37,6 +37,8 @@ data class RetrievedChunk(
     val metadata: Map<String, String>,
     val lastIndex: Int = index,
     val section: String? = null,
+    /** True when [score] is the reranking model's probability that this passage answers the question. */
+    val byReranker: Boolean = false,
 ) {
     /** Stable reference used in request traces, e.g. "notes.md#2" or "notes.md#2-3". */
     val ref: String get() = "$sourceName#${index + 1}" + if (lastIndex > index) "-${lastIndex + 1}" else ""

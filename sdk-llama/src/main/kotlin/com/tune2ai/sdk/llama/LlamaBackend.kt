@@ -40,23 +40,28 @@ class LlamaBackend @JvmOverloads constructor(
 ) : InferenceBackend {
     private val guard = stateDir?.let { GpuCrashGuard(File(it, "tune2ai-gpu")).also { g -> guards += g } }
     override val id = ID
-    override val capabilities = BackendCapabilities(formats = setOf("gguf"), tasks = setOf(Task.CHAT, Task.EMBEDDING))
+    override val capabilities = BackendCapabilities(formats = setOf("gguf"), tasks = setOf(Task.CHAT, Task.EMBEDDING, Task.RERANK))
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val native = Dispatchers.IO.limitedParallelism(2)
 
-    private class Model(override val descriptor: ModelDescriptor, var handle: Long, val embedder: Boolean, val path: String) : LoadedModel {
+    private enum class Kind { CHAT, EMBEDDER, RERANKER }
+
+    private class Model(override val descriptor: ModelDescriptor, var handle: Long, val kind: Kind, val path: String) : LoadedModel {
         val lock = Mutex()
     }
 
     /** Loads [file] on the current hardware choice and records what it ended up on. 0 on failure. */
-    private fun open(model: ModelDescriptor, file: File, embedder: Boolean, mode: HardwareMode): Long {
+    private fun open(model: ModelDescriptor, file: File, kind: Kind, mode: HardwareMode): Long {
         var m = if (useAccelerator) mode else HardwareMode.CPU
         val crashed = m != HardwareMode.CPU && guard?.crashedBefore(file) == true
         if (crashed) m = HardwareMode.CPU
         val handle = guard.watching(file, m != HardwareMode.CPU) {
-            if (embedder) LlamaNative.loadEmbedder(file.path, model.contextLength, threads, m.ordinal)
-            else LlamaNative.load(file.path, model.contextLength, threads, m.ordinal)
+            when (kind) {
+                Kind.EMBEDDER -> LlamaNative.loadEmbedder(file.path, model.contextLength, threads, m.ordinal)
+                Kind.RERANKER -> LlamaNative.loadReranker(file.path, model.contextLength, threads, m.ordinal)
+                Kind.CHAT -> LlamaNative.load(file.path, model.contextLength, threads, m.ordinal)
+            }
         }
         if (handle != 0L) {
             hardwareByModel[model.id] = LlamaNative.backendName(handle)
@@ -75,7 +80,7 @@ class LlamaBackend @JvmOverloads constructor(
      */
     private fun recoverOnCpu(m: Model) {
         LlamaNative.free(m.handle)
-        m.handle = open(m.descriptor, File(m.path), m.embedder, HardwareMode.CPU)
+        m.handle = open(m.descriptor, File(m.path), m.kind, HardwareMode.CPU)
         if (m.handle == 0L) throw Tune2AIException.BackendFailure("The GPU/NPU failed and ${m.descriptor.name} could not reload on the CPU")
         noteByModel[m.descriptor.id] = "The GPU/NPU stopped working, so this model moved to the CPU"
     }
@@ -84,15 +89,21 @@ class LlamaBackend @JvmOverloads constructor(
         val file = File(model.path)
         if (!file.isFile) throw Tune2AIException.ModelUnavailable("Model file not found: ${model.path}")
         if (!isGguf(file)) throw Tune2AIException.ModelUnavailable("Not a GGUF model file: ${model.path}")
-        // A model registered only for EMBEDDING gets an embeddings context; anything else a chat context.
-        val embedder = Task.EMBEDDING in model.tasks && Task.CHAT !in model.tasks
+        // A model registered only for EMBEDDING gets an embeddings context, only for RERANK a ranking context;
+        // anything else a chat context.
+        val kind = when {
+            Task.CHAT in model.tasks -> Kind.CHAT
+            Task.RERANK in model.tasks -> Kind.RERANKER
+            Task.EMBEDDING in model.tasks -> Kind.EMBEDDER
+            else -> Kind.CHAT
+        }
         val handle = try {
-            open(model, file, embedder, preference)
+            open(model, file, kind, preference)
         } catch (e: UnsatisfiedLinkError) {
             throw Tune2AIException.BackendFailure("llama.cpp native library is missing for this device ABI", e)
         }
         if (handle == 0L) throw Tune2AIException.ModelUnavailable("llama.cpp could not load ${file.name} (unsupported architecture or not enough memory)")
-        Model(model, handle, embedder, file.path)
+        Model(model, handle, kind, file.path)
     }
 
     override suspend fun unload(model: LoadedModel) {
@@ -104,7 +115,7 @@ class LlamaBackend @JvmOverloads constructor(
 
     override suspend fun embed(model: LoadedModel, texts: List<String>): List<FloatArray> {
         val m = model as Model
-        if (!m.embedder) throw Tune2AIException.NoCompatibleRoute("${m.descriptor.name} is a chat model; register it with Task.EMBEDDING to embed")
+        if (m.kind != Kind.EMBEDDER) throw Tune2AIException.NoCompatibleRoute("${m.descriptor.name} is a chat model; register it with Task.EMBEDDING to embed")
         return m.lock.withLock {
             withContext(native) {
                 texts.map { text ->
@@ -116,9 +127,24 @@ class LlamaBackend @JvmOverloads constructor(
         }
     }
 
+    override suspend fun rerank(model: LoadedModel, query: String, passages: List<String>): List<Float> {
+        val m = model as Model
+        if (m.kind != Kind.RERANKER) throw Tune2AIException.NoCompatibleRoute("${m.descriptor.name} is not a reranking model; register it with Task.RERANK")
+        return m.lock.withLock {
+            withContext(native) {
+                passages.map { passage ->
+                    var score = LlamaNative.rerank(m.handle, query, passage)
+                    if (score.isNaN() && LlamaNative.acceleratorFailed(m.handle)) { recoverOnCpu(m); score = LlamaNative.rerank(m.handle, query, passage) }
+                    if (score.isNaN()) throw Tune2AIException.BackendFailure("llama.cpp could not score a passage with ${m.descriptor.name}")
+                    score
+                }
+            }
+        }
+    }
+
     override fun generate(model: LoadedModel, request: GenerateRequest): Flow<String> = channelFlow {
         val m = model as Model
-        if (m.embedder) throw Tune2AIException.NoCompatibleRoute("${m.descriptor.name} is an embedding model and cannot chat")
+        if (m.kind != Kind.CHAT) throw Tune2AIException.NoCompatibleRoute("${m.descriptor.name} is not a chat model and cannot chat")
         m.lock.withLock {
             var attempt = 0
             while (true) {

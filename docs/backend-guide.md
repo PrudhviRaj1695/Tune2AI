@@ -36,6 +36,10 @@ class MyBackend : InferenceBackend {
 | Concurrency | The SDK may call `generate` concurrently on the same model. Serialize per model if the runtime is not thread-safe. |
 | Availability | Report device- or configuration-level problems through `unavailableReason`; models on an unavailable backend show as `Unavailable` with that reason, and routing explains it. |
 
+### Optional tasks: embeddings and reranking
+
+A backend that lists `Task.EMBEDDING` also implements `embed(model, texts)` (one vector per text, same length for every text, truncated to the model's input limit). A backend that lists `Task.RERANK` also implements `rerank(model, query, passages)`: one score per passage, in order, higher meaning a better answer to the query. A reranker is a cross-encoder: it reads the query and one passage together, so it is slower than an embedding comparison and is used on the few best candidates search already found (see `RerankService` and `RagEngine`). Return raw scores (logits are fine); the engine converts them to probabilities and drops passages the model judges clearly irrelevant. Both throw `NoCompatibleRoute` by default.
+
 ## 3. Pass the contract tests
 
 Every backend runs the shared suite `InferenceBackendContract` (`sdk/src/sharedTest`): load/generate/unload, cancellation within 500 ms, and `ModelUnavailable` for a broken model.

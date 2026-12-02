@@ -52,6 +52,14 @@ interface InferenceBackend {
      */
     suspend fun embed(model: LoadedModel, texts: List<String>): List<FloatArray> =
         throw com.tune2ai.sdk.api.Tune2AIException.NoCompatibleRoute("Backend '$id' does not compute embeddings")
+
+    /**
+     * One relevance score per passage for [query] (higher = better answer), from a cross-encoder model. Only
+     * backends that list [com.tune2ai.sdk.api.Task.RERANK] in [capabilities] implement this. Passages longer than
+     * the model's input limit are truncated; the query is kept whole.
+     */
+    suspend fun rerank(model: LoadedModel, query: String, passages: List<String>): List<Float> =
+        throw com.tune2ai.sdk.api.Tune2AIException.NoCompatibleRoute("Backend '$id' does not rerank")
 }
 
 /** True if this backend supports [model]'s format and is allowed to run it (ignores availability). */

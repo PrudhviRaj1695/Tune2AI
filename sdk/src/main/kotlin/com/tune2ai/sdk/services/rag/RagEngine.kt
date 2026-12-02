@@ -9,6 +9,7 @@ import com.tune2ai.sdk.services.context.ContextItem
 import com.tune2ai.sdk.services.context.ContextSource
 import com.tune2ai.sdk.services.embedding.EmbeddingService
 import com.tune2ai.sdk.services.embedding.cosine
+import com.tune2ai.sdk.services.rerank.RerankService
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 
@@ -36,8 +37,18 @@ class RagEngine(
     private val embeddings: EmbeddingService?,
     chunker: Chunker = Chunker(),
     private val clock: () -> Long = System::currentTimeMillis,
+    private val reranker: RerankService? = null,
 ) {
     private val index = VectorIndex(storage)
+
+    /** Use the reranking model, when one is installed, to put the best passages first. */
+    @Volatile var rerank: Boolean = true
+
+    /** Reranking model to prefer when several are installed; null lets the router choose. */
+    @Volatile var preferredRerankModel: String? = null
+
+    /** Id of the reranking model searches will use, or null when none is installed or [rerank] is off. */
+    fun rerankModel(): String? = if (rerank) reranker?.modelId(preferredRerankModel) else null
 
     /** How new documents are split. [rechunk] applies a change to existing ones. */
     @Volatile var chunking: ChunkingStrategy = chunker.strategy
@@ -233,7 +244,7 @@ class RagEngine(
             if (c.parent != null && !seenParents.add("${c.sourceId}\u0000${c.parent}")) return@filter false
             val n = perSource.getOrDefault(c.sourceId, 0)
             (!manySources || n < MAX_PER_SOURCE).also { if (it) perSource[c.sourceId] = n + 1 }
-        }.take(limit).let { top ->
+        }.take(limit + if (rerankModel() != null) RERANK_EXTRA else 0).let { top ->
             if (!neighbors) top
             // Neighbour expansion: add the chunk before and after each hit, so the model sees the
             // sentences around a match (a table's header, the start of a list, the end of a story).
@@ -261,7 +272,7 @@ class RagEngine(
             val group = groups.firstOrNull { g -> g.first().sourceId == c.sourceId && g.any { kotlin.math.abs(it.index - c.index) == 1 } }
             if (group != null) group += c else groups += mutableListOf(c)
         }
-        return groups.map { g ->
+        val passages = groups.map { g ->
             val ordered = g.sortedBy { it.index }
             val first = ordered.first()
             val source = sources[first.sourceId]
@@ -277,7 +288,34 @@ class RagEngine(
                 section = first.section,
             )
         }
+        return rerankPassages(query, passages, limit)
     }
+
+    /**
+     * Cross-encoder pass. Search found the candidates cheaply; the reranking model now reads the question together
+     * with each passage and scores whether the passage answers it. The passages are re-ordered by that score, the
+     * ones it judges clearly irrelevant are dropped (so a question the documents cannot answer returns nothing
+     * instead of the least-bad passages), and [limit] are kept. If reranking is off, unavailable, or fails, the
+     * order search chose stays: reranking improves answers but must never break them.
+     */
+    private suspend fun rerankPassages(query: String, passages: List<RetrievedChunk>, limit: Int): List<RetrievedChunk> {
+        val service = reranker
+        val model = rerankModel()
+        if (service == null || model == null || passages.isEmpty()) return passages.take(limit)
+        val scores = try {
+            service.rerank(query, passages.map { it.text }, model)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return passages.take(limit)
+        }
+        return passages.indices.sortedByDescending { scores[it] }
+            .filter { probability(scores[it]) >= RERANK_FLOOR }
+            .take(limit)
+            .map { passages[it].copy(score = probability(scores[it]), byReranker = true) }
+    }
+
+    private fun probability(logit: Float): Float = (1.0 / (1.0 + kotlin.math.exp(-logit.toDouble()))).toFloat()
 
     private suspend fun embed(sourceName: String, chunks: List<IndexedChunk>): Pair<List<FloatArray>?, String?> {
         val service = embeddings ?: return null to null
@@ -318,6 +356,12 @@ class RagEngine(
         /** Semantic hits more than this below the best match are left out. */
         private const val RELATIVE_COSINE_GAP = 0.12f
         private const val RERANK_DEPTH = 10
+
+        /** Extra candidates handed to the reranker beyond what is returned, so it can promote a passage search ranked low. */
+        private const val RERANK_EXTRA = 4
+
+        /** Passages the reranking model puts below this probability are left out (about -4.6 as a raw score). */
+        private const val RERANK_FLOOR = 0.01f
 
         private val STOP_WORDS = setOf(
             "a", "about", "an", "and", "any", "are", "as", "at", "be", "by", "can", "could", "did", "do", "does", "for",

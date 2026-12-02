@@ -23,7 +23,7 @@ class FakeBackend(
     var unavailable: String? = null,
     network: Boolean = false,
 ) : InferenceBackend {
-    override val capabilities = BackendCapabilities(formats, setOf(Task.CHAT, Task.EMBEDDING), requiresNetwork = network)
+    override val capabilities = BackendCapabilities(formats, setOf(Task.CHAT, Task.EMBEDDING, Task.RERANK), requiresNetwork = network)
     override val unavailableReason: String? get() = unavailable
     var loads = 0
         private set
@@ -64,6 +64,18 @@ class FakeBackend(
             if (norm > 0) for (i in v.indices) v[i] /= norm
             v
         }
+    }
+
+    /** Scores from [rerank]; by default each passage scores its shared question words minus two (so unrelated ones are negative). */
+    var rerankOverride: ((String, List<String>) -> List<Float>)? = null
+    var rerankCalls = 0
+        private set
+
+    override suspend fun rerank(model: LoadedModel, query: String, passages: List<String>): List<Float> {
+        rerankCalls++
+        rerankOverride?.let { return it(query, passages) }
+        val q = com.tune2ai.sdk.services.rag.RagEngine.terms(query).toSet()
+        return passages.map { p -> com.tune2ai.sdk.services.rag.RagEngine.terms(p).toSet().count { it in q } - 2f }
     }
 
     /** Scripted replies: each generate call takes the next one; when empty, [tokens] is used. */
