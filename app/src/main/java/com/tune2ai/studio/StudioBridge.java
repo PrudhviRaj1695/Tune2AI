@@ -246,6 +246,12 @@ final class StudioBridge {
         knowledgeChanged();
     }
 
+    /** Whether the knowledge index is refreshed in the background while Studio is closed. */
+    @JavascriptInterface
+    public void setBackgroundSync(boolean on) {
+        BackgroundSync.setEnabled(activity, on);
+    }
+
     /** Answer only from the documents: with no match, say so instead of using general knowledge. */
     @JavascriptInterface
     public void setDocumentsOnly(boolean on) {
@@ -822,6 +828,7 @@ final class StudioBridge {
             o.put("chunking", chunking);
             o.put("neighbors", ai.getKnowledge().getIncludeNeighbors());
             o.put("documentsOnly", ai.getKnowledge().getDocumentsOnly());
+            o.put("backgroundSync", BackgroundSync.enabled(activity));
             o.put("answerDetail", ai.getKnowledge().getAnswerDetail().getId());
             int stale = 0;
             for (com.tune2ai.sdk.api.KnowledgeSource src : ai.getKnowledge().sourcesBlocking()) {
@@ -1196,6 +1203,7 @@ final class StudioBridge {
             // files while a reply is being generated.
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
             keepScreenOn(true);
+            BackgroundSync.LOCK.lock(); // the background worker waits its turn
             try {
                 KnowledgeConnector.Summary s = job.run((done, total, current) -> {
                     waitWhileChatting();
@@ -1224,6 +1232,7 @@ final class StudioBridge {
             } catch (Exception e) {
                 notice("Indexing failed: " + e.getMessage());
             } finally {
+                BackgroundSync.LOCK.unlock();
                 indexing = null;
                 keepScreenOn(false);
                 knowledgeChanged();

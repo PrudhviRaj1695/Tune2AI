@@ -40,6 +40,7 @@ android {
 dependencies {
     implementation project(':sdk-llama')
     implementation project(':sdk-remote')
+    implementation libs.androidx.work // decision D13: periodic background sync of the knowledge index
 
     testImplementation libs.junit
     testImplementation libs.orgjson // decision D9: real org.json for JVM tests

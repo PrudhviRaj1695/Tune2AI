@@ -17,7 +17,6 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-import java.util.Collections;
 import java.util.Date;
 
 import com.tune2ai.sdk.Tune2AI;
@@ -25,9 +24,6 @@ import com.tune2ai.sdk.api.ModelInfo;
 import com.tune2ai.sdk.api.ModelState;
 import com.tune2ai.sdk.api.ResourceSnapshot;
 import com.tune2ai.sdk.api.Tool;
-import com.tune2ai.sdk.llama.LlamaBackend;
-import com.tune2ai.sdk.remote.RemoteBackend;
-import com.tune2ai.sdk.services.prompt.PromptTemplate;
 
 public final class MainActivity extends Activity {
     private static final String PAGE_ROOT = "file:///android_asset/www/";
@@ -35,27 +31,15 @@ public final class MainActivity extends Activity {
 
     private WebView webView;
     private Tune2AI ai;
-    private final PhoneContextSource phone = new PhoneContextSource();
     private StudioBridge bridge;
-    private final RemoteSettings remote = new RemoteSettings();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-
-        ai = new Tune2AI.Builder(this)
-                .addBackend(new LlamaBackend(LlamaBackend.defaultThreads(), true, getFilesDir()))
-                .addBackend(new RemoteBackend(() -> remote.baseUrl, () -> remote.apiKey, "remote", true,
-                        15_000, 60_000, () -> remote.provider))
-                // v5: asks for Markdown structure (Studio renders it) and knows the date, so questions about
-                // "today" or "next Friday" over calendar and message sources make sense.
-                .addPromptTemplate(new PromptTemplate("helpful-assistant", 7, SYSTEM_PROMPT, Collections.singleton("today")))
-                .defaultPromptTemplate("helpful-assistant")
-                // Live messages, calls, calendar, and notifications for questions about them.
-                .addContextSource(phone)
-                // Context in the latest message: the conversation prefix stays cached between turns.
-                .contextInLatestMessage(true)
-                .build();
+        StudioApp app = StudioApp.of(this);
+        PhoneContextSource phone = app.phone;
+        RemoteSettings remote = app.remote;
+        ai = app.ai();
 
         webView = new WebView(this);
         webView.setBackgroundColor(getColor(R.color.canvas));
@@ -154,7 +138,7 @@ public final class MainActivity extends Activity {
             webView.destroy();
             webView = null;
         }
-        if (ai != null) ai.close();
+        // The SDK instance belongs to StudioApp and is shared with the background sync worker: not closed here.
         super.onDestroy();
     }
 }

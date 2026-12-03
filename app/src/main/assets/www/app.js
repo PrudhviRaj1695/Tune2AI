@@ -501,6 +501,7 @@ function renderChunking(k) {
     </label>`).join("");
   $("#neighbors-switch").checked = !!k.neighbors;
   $("#documents-only-switch").checked = !!k.documentsOnly;
+  $("#background-sync-switch").checked = k.backgroundSync !== false;
   $("#answer-detail").value = k.answerDetail || "detailed";
   const stale = k.staleChunks || 0;
   $("#chunking-apply").hidden = !stale || !!k.indexing;
@@ -515,6 +516,12 @@ function saveChunking() {
 }
 $("#chunking-list").addEventListener("change", saveChunking);
 $("#neighbors-switch").addEventListener("change", saveChunking);
+$("#background-sync-switch").addEventListener("change", () => {
+  const on = $("#background-sync-switch").checked;
+  if (live) bridge.setBackgroundSync(on);
+  else knowledge.backgroundSync = on;
+  toast(on ? "Sources will refresh in the background." : "Background refresh is off.");
+});
 $("#documents-only-switch").addEventListener("change", () => {
   const on = $("#documents-only-switch").checked;
   if (live) bridge.setDocumentsOnly(on);
