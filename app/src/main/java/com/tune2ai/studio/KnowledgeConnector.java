@@ -95,11 +95,28 @@ final class KnowledgeConnector {
     private final Context context;
     private final KnowledgeApi knowledge;
     private final SharedPreferences prefs;
+    private final Ocr ocr;
 
     KnowledgeConnector(Context context, KnowledgeApi knowledge) {
         this.context = context.getApplicationContext();
         this.knowledge = knowledge;
         this.prefs = this.context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        this.ocr = new Ocr(this.context);
+    }
+
+    // ---------- Text recognition (OCR) ----------
+
+    private static final String OCR_KEY = "ocr";
+    private static final int MAX_OCR_PAGES = 25; // about a minute or two of work per file on a phone
+    private static final Set<String> IMAGE_EXTENSIONS = new HashSet<>(java.util.Arrays.asList("jpg", "jpeg", "png", "webp", "bmp"));
+
+    /** Whether scanned pages and photos of documents are read with text recognition. On by default. */
+    boolean ocrEnabled() {
+        return prefs.getBoolean(OCR_KEY, true);
+    }
+
+    void setOcrEnabled(boolean on) {
+        prefs.edit().putBoolean(OCR_KEY, on).apply();
     }
 
     // ---------- Folders ----------
@@ -333,15 +350,23 @@ final class KnowledgeConnector {
      */
     private void index(Uri uri, String name, String mime, long size, Map<String, String> meta, Summary summary, KnowledgeSource old) {
         String ext = extension(name);
-        if ("pdf".equals(ext) && !pdfSupported()) {
-            summary.pdfSkipped++;
-            return;
-        }
-        if (!supported(name, mime)) {
+        boolean image = IMAGE_EXTENSIONS.contains(ext);
+        // Photos are read only when picked, shared or in a connected folder: sweeping all of internal storage
+        // would spend minutes reading screenshots and memes.
+        if (image && (!ocrEnabled() || "storage".equals(meta.get("connector")))) {
             summary.skipped++;
             return;
         }
-        long limit = "pdf".equals(ext) ? 4 * MAX_FILE_BYTES : PARSERS.supports(ext) ? OFFICE_MAX_BYTES : MAX_FILE_BYTES;
+        // Without Android 15's PDF text layer, pages can still be read as pictures, if text recognition is on.
+        if ("pdf".equals(ext) && !pdfSupported() && !ocrEnabled()) {
+            summary.pdfSkipped++;
+            return;
+        }
+        if (!image && !supported(name, mime)) {
+            summary.skipped++;
+            return;
+        }
+        long limit = "pdf".equals(ext) ? 4 * MAX_FILE_BYTES : (PARSERS.supports(ext) || image) ? OFFICE_MAX_BYTES : MAX_FILE_BYTES;
         if (size > limit) {
             summary.skipped++;
             summary.note(name + ": larger than " + (limit / (1024 * 1024)) + " MB, not indexed");
@@ -367,6 +392,7 @@ final class KnowledgeConnector {
             meta.put("checksum", checksum);
             meta.put("format", ex.format);
             if (ex.units > 0) meta.put("units", String.valueOf(ex.units));
+            if (ex.ocrPages > 0) meta.put("ocr", String.valueOf(ex.ocrPages));
             int version = 1;
             if (old != null) {
                 try {
@@ -400,6 +426,8 @@ final class KnowledgeConnector {
         String text = "";
         String format = "Text";
         int units;
+        /** Pages or images read with text recognition rather than a text layer. */
+        int ocrPages;
         final List<String> warnings = new ArrayList<>();
     }
 
@@ -408,6 +436,8 @@ final class KnowledgeConnector {
         Extracted ex = new Extracted();
         if ("pdf".equals(ext)) {
             pdfText(uri, ex);
+        } else if (IMAGE_EXTENSIONS.contains(ext)) {
+            imageText(uri, ex);
         } else if (PARSERS.supports(ext)) {
             try {
                 ParsedDocument doc = PARSERS.parse(ext, readBytes(uri, OFFICE_MAX_BYTES), new ParseLimits(MAX_CHARS, UNPACKED_PART_BYTES));
@@ -460,18 +490,24 @@ final class KnowledgeConnector {
     }
 
     /**
-     * Text of each page under a "## Page N" heading, so citations name the page. Android 15+.
-     * Pages without a text layer (scans) cannot be read yet and are reported as a warning.
+     * Text of each page under a "## Page N" heading, so citations name the page. Pages with a text layer (Android 15+)
+     * are read directly; pages without one (scans) are drawn and read with text recognition, up to
+     * {@link #MAX_OCR_PAGES} per file, and headed "## Page N (scanned)". Pages that cannot be read are reported.
      */
     @android.annotation.TargetApi(35)
     private void pdfText(Uri uri, Extracted ex) throws IOException {
-        if (!pdfSupported()) throw new IOException("PDF needs Android 15");
+        boolean layer = pdfSupported();
+        boolean recognise = ocrEnabled();
+        if (!layer && !recognise) throw new IOException("PDF needs Android 15");
         ex.format = "PDF";
         try (android.os.ParcelFileDescriptor fd = context.getContentResolver().openFileDescriptor(uri, "r")) {
             if (fd == null) throw new IOException("could not open");
             StringBuilder out = new StringBuilder();
             int pages;
             int noText = 0;
+            int skippedScans = 0;
+            int lowConfidence = 0;
+            int failed = 0;
             boolean cut = false;
             try (android.graphics.pdf.PdfRenderer pdf = new android.graphics.pdf.PdfRenderer(fd)) {
                 pages = pdf.getPageCount();
@@ -483,12 +519,33 @@ final class KnowledgeConnector {
                     }
                     try (android.graphics.pdf.PdfRenderer.Page page = pdf.openPage(i)) {
                         StringBuilder text = new StringBuilder();
-                        for (android.graphics.pdf.content.PdfPageTextContent t : page.getTextContents()) text.append(t.getText()).append('\n');
-                        if (text.toString().trim().isEmpty()) {
-                            noText++; // scanned image page: no text layer
+                        if (layer) {
+                            for (android.graphics.pdf.content.PdfPageTextContent t : page.getTextContents()) text.append(t.getText()).append('\n');
+                        }
+                        if (!text.toString().trim().isEmpty()) {
+                            out.append("## Page ").append(i + 1).append("\n\n").append(text.toString().trim()).append("\n\n");
                             continue;
                         }
-                        out.append("## Page ").append(i + 1).append("\n\n").append(text.toString().trim()).append("\n\n");
+                        if (!recognise) {
+                            noText++; // scanned image page and text recognition is off
+                            continue;
+                        }
+                        if (ex.ocrPages + failed >= MAX_OCR_PAGES) {
+                            skippedScans++;
+                            continue;
+                        }
+                        try {
+                            Ocr.Result r = ocr.read(renderPage(page));
+                            if (r.text.isEmpty()) {
+                                noText++; // a blank or picture-only page
+                                continue;
+                            }
+                            ex.ocrPages++;
+                            if (r.confidence < Ocr.LOW_CONFIDENCE) lowConfidence++;
+                            out.append("## Page ").append(i + 1).append(" (scanned)\n\n").append(r.text).append("\n\n");
+                        } catch (IOException | RuntimeException | OutOfMemoryError e) {
+                            failed++;
+                        }
                     }
                 }
             } catch (SecurityException e) {
@@ -497,8 +554,66 @@ final class KnowledgeConnector {
             ex.units = pages;
             if (pages > MAX_PDF_PAGES) ex.warnings.add(ParsedDocument.TRUNCATED + " " + MAX_PDF_PAGES + " of " + pages + " pages were read.");
             if (cut) ex.warnings.add(ParsedDocument.TRUNCATED + " " + MAX_CHARS + " characters were indexed; the rest of this PDF was left out.");
-            if (noText > 0) ex.warnings.add(noText + " of " + pages + " pages are scans with no text and were not indexed (text recognition for scans is not available yet).");
+            if (skippedScans > 0) ex.warnings.add(skippedScans + " scanned pages were not read: text recognition reads at most " + MAX_OCR_PAGES + " pages per file.");
+            if (failed > 0) ex.warnings.add(failed + " scanned pages could not be read by text recognition.");
+            if (lowConfidence > 0) ex.warnings.add(lowConfidence + " scanned pages were hard to read, so some words or figures may be wrong.");
+            if (noText > 0 && !recognise) ex.warnings.add(noText + " pages are scans with no text and were not indexed (text recognition is off).");
             ex.text = out.length() > MAX_CHARS ? out.substring(0, MAX_CHARS) : out.toString();
+        }
+    }
+
+    /** Draws a PDF page, white background, with its long side at about {@link Ocr#TARGET_LONG_SIDE} pixels. */
+    private static android.graphics.Bitmap renderPage(android.graphics.pdf.PdfRenderer.Page page) {
+        float scale = Ocr.scale(page.getWidth(), page.getHeight(), Ocr.TARGET_LONG_SIDE);
+        android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(
+                Math.max(1, Math.round(page.getWidth() * scale)), Math.max(1, Math.round(page.getHeight() * scale)),
+                android.graphics.Bitmap.Config.ARGB_8888);
+        bitmap.eraseColor(android.graphics.Color.WHITE);
+        page.render(bitmap, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+        return bitmap;
+    }
+
+    /** Text in a photo or screenshot of a document, with the phone's rotation (EXIF) applied. */
+    private void imageText(Uri uri, Extracted ex) throws IOException {
+        ex.format = "Image (text recognition)";
+        android.graphics.BitmapFactory.Options bounds = new android.graphics.BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        try (InputStream in = context.getContentResolver().openInputStream(uri)) {
+            if (in == null) throw new IOException("could not open");
+            android.graphics.BitmapFactory.decodeStream(in, null, bounds);
+        }
+        if (bounds.outWidth <= 0) throw new IOException("not a readable image");
+        android.graphics.BitmapFactory.Options opts = new android.graphics.BitmapFactory.Options();
+        opts.inSampleSize = Ocr.sampleSize(bounds.outWidth, bounds.outHeight, Ocr.TARGET_LONG_SIDE);
+        opts.inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888;
+        android.graphics.Bitmap bitmap;
+        int rotation = 0;
+        try (InputStream in = context.getContentResolver().openInputStream(uri)) {
+            bitmap = android.graphics.BitmapFactory.decodeStream(in, null, opts);
+        }
+        try (InputStream in = context.getContentResolver().openInputStream(uri)) {
+            if (in != null) {
+                int orientation = new android.media.ExifInterface(in).getAttributeInt(
+                        android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL);
+                rotation = orientation == android.media.ExifInterface.ORIENTATION_ROTATE_90 ? 90
+                        : orientation == android.media.ExifInterface.ORIENTATION_ROTATE_180 ? 180
+                        : orientation == android.media.ExifInterface.ORIENTATION_ROTATE_270 ? 270 : 0;
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // no orientation information: read it as it is
+        }
+        if (bitmap == null) throw new IOException("not a readable image");
+        if (rotation != 0) {
+            android.graphics.Matrix m = new android.graphics.Matrix();
+            m.postRotate(rotation);
+            bitmap = android.graphics.Bitmap.createBitmap(bitmap, 0, 0, bitmap.getWidth(), bitmap.getHeight(), m, true);
+        }
+        Ocr.Result r = ocr.read(bitmap);
+        ex.ocrPages = 1;
+        ex.units = 1;
+        ex.text = r.text;
+        if (!r.text.isEmpty() && r.confidence < Ocr.LOW_CONFIDENCE) {
+            ex.warnings.add("This image was hard to read, so some words or figures may be wrong.");
         }
     }
 

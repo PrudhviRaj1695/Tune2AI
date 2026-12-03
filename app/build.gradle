@@ -40,6 +40,7 @@ android {
 dependencies {
     implementation project(':sdk-llama')
     implementation project(':sdk-remote')
+    implementation libs.tesseract4android // decision D14: on-device text recognition for scans
     implementation libs.androidx.work // decision D13: periodic background sync of the knowledge index
 
     testImplementation libs.junit

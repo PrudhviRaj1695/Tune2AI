@@ -246,6 +246,12 @@ final class StudioBridge {
         knowledgeChanged();
     }
 
+    /** Whether scanned pages and photos of documents are read with text recognition (on the phone). */
+    @JavascriptInterface
+    public void setOcr(boolean on) {
+        connector.setOcrEnabled(on);
+    }
+
     /** Whether the knowledge index is refreshed in the background while Studio is closed. */
     @JavascriptInterface
     public void setBackgroundSync(boolean on) {
@@ -829,6 +835,7 @@ final class StudioBridge {
             o.put("neighbors", ai.getKnowledge().getIncludeNeighbors());
             o.put("documentsOnly", ai.getKnowledge().getDocumentsOnly());
             o.put("backgroundSync", BackgroundSync.enabled(activity));
+            o.put("ocr", connector.ocrEnabled());
             o.put("answerDetail", ai.getKnowledge().getAnswerDetail().getId());
             int stale = 0;
             for (com.tune2ai.sdk.api.KnowledgeSource src : ai.getKnowledge().sourcesBlocking()) {
@@ -891,6 +898,7 @@ final class StudioBridge {
                         .put("addedAt", src.getAddedAtMillis())
                         .put("format", meta.containsKey("format") ? meta.get("format") : "")
                         .put("units", meta.containsKey("units") ? meta.get("units") : "")
+                        .put("ocr", meta.containsKey("ocr") ? meta.get("ocr") : "")
                         .put("version", meta.containsKey("version") ? meta.get("version") : "1")
                         .put("status", meta.containsKey("status") ? meta.get("status") : "indexed")
                         .put("warnings", meta.containsKey("warnings") ? meta.get("warnings") : "")

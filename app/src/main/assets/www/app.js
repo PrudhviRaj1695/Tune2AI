@@ -502,6 +502,7 @@ function renderChunking(k) {
   $("#neighbors-switch").checked = !!k.neighbors;
   $("#documents-only-switch").checked = !!k.documentsOnly;
   $("#background-sync-switch").checked = k.backgroundSync !== false;
+  $("#ocr-switch").checked = k.ocr !== false;
   $("#answer-detail").value = k.answerDetail || "detailed";
   const stale = k.staleChunks || 0;
   $("#chunking-apply").hidden = !stale || !!k.indexing;
@@ -516,6 +517,12 @@ function saveChunking() {
 }
 $("#chunking-list").addEventListener("change", saveChunking);
 $("#neighbors-switch").addEventListener("change", saveChunking);
+$("#ocr-switch").addEventListener("change", () => {
+  const on = $("#ocr-switch").checked;
+  if (live) bridge.setOcr(on);
+  else knowledge.ocr = on;
+  toast(on ? "Scans and photos will be read from now on." : "Scans and photos will be skipped.");
+});
 $("#background-sync-switch").addEventListener("change", () => {
   const on = $("#background-sync-switch").checked;
   if (live) bridge.setBackgroundSync(on);
@@ -818,7 +825,8 @@ function sourceFormat(src) {
   if (!src.format || src.format === "Text") return null;
   const unit = { "Excel workbook": "sheet", "PowerPoint deck": "slide", PDF: "page" }[src.format];
   const n = Number(src.units);
-  return unit && n > 0 ? `${src.format}, ${n} ${unit}${n === 1 ? "" : "s"}` : src.format;
+  const base = unit && n > 0 ? `${src.format}, ${n} ${unit}${n === 1 ? "" : "s"}` : src.format;
+  return Number(src.ocr) > 0 && src.format === "PDF" ? `${base}, ${src.ocr} read by text recognition` : base;
 }
 
 /* Preview only: pretend to index something. */
