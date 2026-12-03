@@ -1365,12 +1365,26 @@ function scheduleRender(msg) {
 const refName = (ref) => ref.replace(/#[\d-]+$/, "");
 const refPassage = (ref) => ref.match(/#([\d-]+)$/)?.[1] || "";
 
+/* Where a source sits: the document, then the exact place (page, sheet and rows, slide or heading). */
+function sourcePlace(msg, n) {
+  const ref = (msg._refs || [])[n - 1];
+  msg._places = msg._places || {};
+  if (!(n in msg._places)) {
+    let p = null;
+    try { p = live ? JSON.parse(bridge.knowledgePassage(ref) || "null") : { section: "Flights" }; } catch { p = null; }
+    msg._places[n] = p && p.section ? p.section : "";
+  }
+  return msg._places[n];
+}
+
 function renderSourceChips(msg) {
   const refs = msg._refs || [];
   const box = $(".answer-sources", msg);
   box.hidden = !refs.length;
-  box.innerHTML = refs.length ? `<span class="answer-sources-label">Sources</span>` + refs.map((ref, i) => `
-    <button class="source-chip" type="button" data-cite="${i + 1}"><b>${i + 1}</b><span>${escapeHtml(refName(ref))}</span></button>`).join("") : "";
+  box.innerHTML = refs.length ? `<span class="answer-sources-label">Sources</span>` + refs.map((ref, i) => {
+    const place = sourcePlace(msg, i + 1);
+    return `<button class="source-chip" type="button" data-cite="${i + 1}"><b>${i + 1}</b><span>${escapeHtml(refName(ref))}${place ? `<small> › ${escapeHtml(place)}</small>` : ""}</span></button>`;
+  }).join("") : "";
 }
 
 /* Opens (or closes) the passage behind citation n under the reply. */

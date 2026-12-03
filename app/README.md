@@ -39,7 +39,7 @@ Studio runs GGUF models with llama.cpp.
 
 ## Local intelligence (RAG)
 
-The **Local intelligence** tab (next to Chat) has no chat window. It connects things on the phone to the SDK's knowledge index (`Tune2AI.knowledge`). While **Local intelligence** is on, every Chat request includes the up to three passages most relevant to the message; the reply shows "From <file>" and Run trace lists each passage.
+The **Local intelligence** tab (next to Chat) has no chat window. It connects things on the phone to the SDK's knowledge index (`Tune2AI.knowledge`). While **Local intelligence** is on, every Chat request includes the up to three passages most relevant to the message; the reply is laid out as a bold **Answer:** line, bullet **Details**, and a **Sources** list naming each document and the exact place (page, sheet and rows, slide or heading); tap a source to read the passage. Run trace lists each passage. Retrieval tolerates typos, matches quoted phrases and numbers exactly, and searches only the document you name ("… in Contract B").
 
 - **Folder:** pick a folder in the system picker. Studio keeps read access and indexes every supported file in it (and in subfolders, up to 2,000 files). The refresh button re-reads changed files and drops deleted ones.
 - **Files:** pick one or more documents from the phone, Drive, or any file app.

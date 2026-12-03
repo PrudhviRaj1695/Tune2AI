@@ -696,3 +696,5 @@ li[data-state="cancelled"] .node { border-color: var(--warn); }
 }
 
 .source-warning { color: var(--warn, #b45309); }
+
+.source-chip small { opacity: .7; font-size: .85em; }

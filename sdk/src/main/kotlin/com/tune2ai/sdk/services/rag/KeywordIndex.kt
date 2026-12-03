@@ -32,20 +32,58 @@ internal class KeywordIndex {
         sync(bySource, extra)
         val terms = RagEngine.terms(query).distinct()
         if (terms.isEmpty() || docCount == 0) return@withLock emptyList()
-        val scores = HashMap<Doc, DoubleArray>() // [score, matched terms]
+        // A word nobody wrote is probably a typo: search the closest words that exist, at a lower weight.
+        val weights = LinkedHashMap<String, Double>()
         for (t in terms) {
+            if (postings.containsKey(t)) weights[t] = 1.0
+            else for (near in closest(t)) weights.merge(near, FUZZY_WEIGHT) { a, b -> maxOf(a, b) }
+        }
+        val scores = HashMap<Doc, DoubleArray>() // [score, matched terms]
+        for ((t, weight) in weights) {
             val list = postings[t] ?: continue
             val idf = ln(1 + (docCount - list.size + 0.5) / (list.size + 0.5))
             for (d in list) {
                 val tf = d.counts.getValue(t)
                 val acc = scores.getOrPut(d) { DoubleArray(2) }
-                acc[0] += idf * tf * (K1 + 1) / (tf + K1 * (1 - B + B * d.length / avgLength))
-                acc[1] += 1.0
+                acc[0] += weight * idf * tf * (K1 + 1) / (tf + K1 * (1 - B + B * d.length / avgLength))
+                acc[1] += weight
             }
         }
         scores.entries
             .map { (d, acc) -> d.chunk to Bm25(acc[0].toFloat(), (acc[1] / terms.size).toFloat()) }
             .sortedByDescending { it.second.score }
+    }
+
+    /**
+     * Words in the index within one typo (two for long words) of [term], best first, at most two. Short words and
+     * anything with a digit are never corrected (a wrong guess for "4400" or "VPN" is worse than no match), and a
+     * correction must start with the same letter, which is where people rarely slip.
+     * ponytail: scans the vocabulary per unmatched word; fine to ~100k distinct words, then add a BK-tree or n-gram index.
+     */
+    private fun closest(term: String): List<String> {
+        if (term.length < MIN_FUZZY_LENGTH || term.any { it.isDigit() }) return emptyList()
+        val limit = if (term.length >= 9) 2 else 1
+        return postings.entries.asSequence()
+            .filter { (word, _) -> word[0] == term[0] && kotlin.math.abs(word.length - term.length) <= limit && word.none { it.isDigit() } }
+            .mapNotNull { (word, docs) -> editDistance(term, word, limit).takeIf { it <= limit }?.let { Triple(word, it, docs.size) } }
+            .sortedWith(compareBy({ it.second }, { -it.third }))
+            .take(2).map { it.first }.toList()
+    }
+
+    private fun editDistance(a: String, b: String, limit: Int): Int {
+        var prev = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            val cur = IntArray(b.length + 1)
+            cur[0] = i
+            var rowMin = cur[0]
+            for (j in 1..b.length) {
+                cur[j] = minOf(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + if (a[i - 1] == b[j - 1]) 0 else 1)
+                rowMin = minOf(rowMin, cur[j])
+            }
+            if (rowMin > limit) return limit + 1
+            prev = cur
+        }
+        return prev[b.length]
     }
 
     private fun sync(bySource: Map<String, List<IndexedChunk>>, extra: (IndexedChunk) -> String) {
@@ -68,6 +106,8 @@ internal class KeywordIndex {
     }
 
     private companion object {
+        const val FUZZY_WEIGHT = 0.6
+        const val MIN_FUZZY_LENGTH = 5
         const val K1 = 1.2
         const val B = 0.75
     }

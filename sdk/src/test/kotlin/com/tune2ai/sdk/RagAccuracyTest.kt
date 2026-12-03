@@ -146,6 +146,11 @@ class RagAccuracyTest {
         assertTrue(render(AnswerDetail.BRIEF).contains("sentence or two"))
         assertTrue(render(AnswerDetail.BALANCED).contains("key supporting details"))
         assertTrue(render(AnswerDetail.DETAILED).contains("every relevant point"))
+        // Every level asks for the same layout: a bold Answer line, bullet Details, and no model-written Sources.
+        AnswerDetail.values().forEach { d ->
+            val text = render(d)
+            assertTrue(text.contains("**Answer:**") && text.contains("**Details**") && text.contains("Do not write a Sources section"))
+        }
         assertEquals(AnswerDetail.DETAILED, AnswerDetail.of(null))
         assertEquals(AnswerDetail.BRIEF, AnswerDetail.of("brief"))
     }

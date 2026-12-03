@@ -215,6 +215,8 @@ class RagEngine(
         // meaning (cosine), how much of the question the passage covers, and whether the question's words appear
         // next to each other in it ("safe code" in "the safe code is..."), which separates the passage that
         // answers from one that merely mentions the same words.
+        // A question that names a document ("termination notice in Contract B") favours that document's passages.
+        val nameBonus = Targets.nameBonus(query, sources.values)
         val head = fusedOrder.take(RERANK_DEPTH)
         val reranked = if (head.size < 2) head else {
             val queryTerms = terms(query)
@@ -228,7 +230,8 @@ class RagEngine(
             fun blended(k: String): Float {
                 val c = byKey.getValue(k)
                 val words = keywordByChunk[c]?.coverage ?: 0f
-                return if (semanticRan) {
+                val named = nameBonus[c.sourceId] ?: 0f
+                return named + if (semanticRan) {
                     val meaning = (((cosines[k] ?: floor) - floor) / span).coerceIn(0f, 1f)
                     0.55f * meaning + 0.25f * words + 0.20f * phrase(c)
                 } else {
@@ -238,7 +241,37 @@ class RagEngine(
             }
             head.sortedByDescending(::blended)
         }
-        val ranked = (reranked + fusedOrder.drop(RERANK_DEPTH)).map { byKey.getValue(it) }
+        var ranked = (reranked + fusedOrder.drop(RERANK_DEPTH)).map { byKey.getValue(it) }
+
+        // 5. Exact matches. Ranking is approximate; these are literal. A quoted phrase, an identifier or figure
+        // ("INV-2043", "4400") and a document named with its file name are looked up across every passage, so a
+        // passage cannot be missed because it fell outside the top candidates.
+        val phrases = Targets.quotedPhrases(query)
+        val literals = Targets.identifiers(query)
+        if (phrases.isNotEmpty() || literals.isNotEmpty()) {
+            val spaced = HashMap<IndexedChunk, String>()
+            fun text(c: IndexedChunk) = spaced.getOrPut(c) { " " + Targets.normalize(c.text) + " " }
+            if (phrases.isNotEmpty()) {
+                val exact = chunks.filter { c -> phrases.all { text(c).contains(" $it ") } }
+                // Only when something matches: a phrase the documents do not contain must not hide everything else.
+                if (exact.isNotEmpty()) ranked = (ranked.filter { it in exact } + exact).distinct()
+            }
+            if (literals.isNotEmpty()) {
+                val exact = chunks.filter { c -> literals.all { text(c).contains(" $it ") } }
+                if (exact.isNotEmpty()) ranked = (exact.sortedBy { c -> ranked.indexOf(c).let { if (it < 0) Int.MAX_VALUE else it } } + ranked).distinct()
+            }
+        }
+        val onlyIn = Targets.explicitDocuments(query, sources.values)
+        if (onlyIn.isNotEmpty()) {
+            val inside = ranked.filter { it.sourceId in onlyIn }
+            val extra = if (inside.size >= limit) emptyList() else {
+                // Best keyword matches inside the named document that ranking left out, else its opening passages.
+                val matched = keywordScores.map { it.first }.filter { it.sourceId in onlyIn && it !in inside }
+                (matched.ifEmpty { chunks.filter { it.sourceId in onlyIn && it !in inside }.sortedBy { it.index } }).take(limit - inside.size)
+            }
+            // The user asked about this document: nothing else is searched.
+            if (inside.isNotEmpty() || extra.isNotEmpty()) ranked = inside + extra
+        }
 
         // Diversity: at most MAX_PER_SOURCE chunks per document, unless only one document matched.
         val manySources = ranked.map { it.sourceId }.distinct().size > 1
@@ -452,6 +485,58 @@ class RagEngine(
 }
 
 /**
+ * What a question asks for literally, as opposed to by meaning: a quoted phrase, an identifier or figure, a document
+ * named in the question. Ranking is approximate; these are looked up exactly.
+ */
+internal object Targets {
+    private val QUOTED = Regex("\"([^\"]{3,})\"|\u201c([^\u201d]{3,})\u201d")
+    private val BEFORE = setOf("in", "from", "within", "inside", "of", "per", "on", "under", "at")
+    private val AFTER = setOf("say", "says", "state", "states", "mention", "mentions", "contain", "contains", "cover", "covers", "list", "lists", "show", "shows", "define", "defines", "specify", "specifies")
+    private const val NAMED_BONUS = 0.6f
+
+    /** Lower-case words and numbers separated by single spaces: "INV-2043, 4,400" -> "inv 2043 4 400". */
+    fun normalize(text: String): String =
+        buildString {
+            var gap = true
+            for (ch in text.lowercase()) {
+                if (ch.isLetterOrDigit()) { append(ch); gap = false } else if (!gap) { append(' '); gap = true }
+            }
+        }.trim()
+
+    fun quotedPhrases(query: String): List<String> =
+        QUOTED.findAll(query).map { normalize(it.groupValues[1].ifEmpty { it.groupValues[2] }) }.filter { it.isNotEmpty() }.toList()
+
+    /** Words of the question that contain a digit (invoice numbers, amounts, years): they must appear literally. */
+    fun identifiers(query: String): List<String> =
+        normalize(query).split(' ').filter { it.length >= 3 && it.any(Char::isDigit) }.distinct()
+
+    private class Named(val id: String, val restricted: Boolean)
+
+    private fun named(query: String, sources: Collection<KnowledgeSource>): List<Named> {
+        val q = " " + normalize(query.replace(Regex("\\.(?=\\w)"), ".")) + " "
+        return sources.mapNotNull { src ->
+            val base = normalize(src.name.substringBeforeLast('.', src.name))
+            if (base.length < 3) return@mapNotNull null
+            val at = q.indexOf(" $base ")
+            if (at < 0) return@mapNotNull null
+            val before = q.substring(0, at).trim().split(' ').filter { it.isNotEmpty() }.lastOrNull()
+            val after = q.substring(at + base.length + 1).trim().split(' ').firstOrNull()
+            val extension = src.name.substringAfterLast('.', "").lowercase()
+            val withExtension = extension.length in 2..5 && q.contains(" $base $extension ")
+            Named(src.id, withExtension || before in BEFORE || after in AFTER)
+        }
+    }
+
+    /** Documents named in the question: their passages get a bonus. */
+    fun nameBonus(query: String, sources: Collection<KnowledgeSource>): Map<String, Float> =
+        named(query, sources).associate { it.id to NAMED_BONUS }
+
+    /** Documents the question is clearly restricted to ("... in Contract B", "what does Contract A say ..."). */
+    fun explicitDocuments(query: String, sources: Collection<KnowledgeSource>): Set<String> =
+        named(query, sources).filter { it.restricted }.map { it.id }.toSet()
+}
+
+/**
  * How an embedding model expects queries and documents to be phrased. Retrieval models are
  * trained with these prefixes, and leaving them out costs accuracy.
  * ponytail: matched on the model id; move into ModelDescriptor metadata if apps bring other models.
@@ -533,17 +618,24 @@ class RagContextSource(
             "Use them when they answer the question and cite each one you use like [1]. If they do not contain the answer, " +
                 "say so instead of guessing."
         }
-        val rule = source + " " + when (detail()) {
-            AnswerDetail.BRIEF -> "Answer in a sentence or two."
+        val depth = when (detail()) {
+            AnswerDetail.BRIEF -> "Write only the Answer line, in a sentence or two."
             AnswerDetail.BALANCED -> "Give the answer first, then the key supporting details."
             AnswerDetail.DETAILED -> "Give a complete answer: the answer first, then every relevant point the passages contain " +
                 "(exact figures, names, dates, steps, conditions and exceptions), and say which document each comes from. " +
                 "Combine passages that cover different parts of the question. Never add a fact that is not in the passages."
         }
+        val rule = "$source $depth $LAYOUT"
         return "Passages from the user's own documents, most relevant first. $rule\n\n" + items.joinToString("\n\n") { it.text }
     }
 
     private companion object {
         const val NO_MATCH = "none"
+
+        /** The reply layout the Studio shows: one bold answer line, bullet details, and a Sources list the app adds. */
+        const val LAYOUT = "Format the reply in Markdown: first one line starting with \"**Answer:**\" that states the answer directly; " +
+            "then, if there is more to say, a \"**Details**\" line followed by short bullet points, one fact per bullet, exact figures " +
+            "and names in bold, each ending with its citation like [1]. Use a table when comparing items. " +
+            "Do not write a Sources section: the app lists the sources."
     }
 }
