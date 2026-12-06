@@ -60,4 +60,25 @@ class ContextEvalTest {
             assertTrue(preview.included.any { it.startsWith("rag:") })
         }
     }
+
+    @Test
+    fun moreDetailAndABiggerWindowLetMorePassagesReachTheModel() = runBlocking {
+        suspend fun delivered(contextLength: Int, detail: com.tune2ai.sdk.api.AnswerDetail): Int {
+            build().use { ai ->
+                ai.models.register(fakeModel(path = modelFile.path, contextLength = contextLength))
+                ai.knowledge.answerDetail = detail
+                repeat(10) { d ->
+                    val text = "# Refund policy part $d\n\n" + (1..30).joinToString(" ") { s -> "Section $d.$s of the refund policy says customers may request a refund within ${d * 10 + s} days when the item is unused." }
+                    ai.knowledge.add("d$d", "Policy$d.md", text)
+                }
+                return ai.previewContext("what is the refund policy and how many days do customers have", maxTokens = 768)
+                    .included.count { it.startsWith("rag:") }
+            }
+        }
+        val brief4k = delivered(4096, com.tune2ai.sdk.api.AnswerDetail.BRIEF)
+        val detailed4k = delivered(4096, com.tune2ai.sdk.api.AnswerDetail.DETAILED)
+        val detailed8k = delivered(8192, com.tune2ai.sdk.api.AnswerDetail.DETAILED)
+        assertTrue("detailed ($detailed4k) should give more than brief ($brief4k)", detailed4k > brief4k)
+        assertTrue("a bigger window ($detailed8k) should give more than 4k ($detailed4k)", detailed8k > detailed4k)
+    }
 }

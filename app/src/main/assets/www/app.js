@@ -504,6 +504,7 @@ function renderChunking(k) {
   $("#background-sync-switch").checked = k.backgroundSync !== false;
   $("#ocr-switch").checked = k.ocr !== false;
   $("#answer-detail").value = k.answerDetail || "detailed";
+  $("#context-window").value = String(k.contextWindow || 0);
   const stale = k.staleChunks || 0;
   $("#chunking-apply").hidden = !stale || !!k.indexing;
   $("#chunking-apply-text").textContent = `${stale} document${stale === 1 ? " was" : "s were"} split another way. Apply re-splits ${stale === 1 ? "it" : "them"} (and re-embeds), which can take a while.`;
@@ -517,6 +518,12 @@ function saveChunking() {
 }
 $("#chunking-list").addEventListener("change", saveChunking);
 $("#neighbors-switch").addEventListener("change", saveChunking);
+$("#context-window").addEventListener("change", () => {
+  const tokens = Number($("#context-window").value);
+  if (live) bridge.setContextWindow(tokens);
+  else knowledge.contextWindow = tokens;
+  toast(tokens ? `Context window set to ${tokens}.` : "Context window is automatic.");
+});
 $("#ocr-switch").addEventListener("change", () => {
   const on = $("#ocr-switch").checked;
   if (live) bridge.setOcr(on);

@@ -85,6 +85,8 @@ class Tune2AI private constructor(
         privacy = privacy,
         contextInLatestMessage = contextInLatestMessage,
         contextBudgetTokens = contextBudgetTokens,
+        // The more detail the answer asks for, the more of the window passages may use (a bigger prompt is slower to read).
+        contextShare = { when (knowledge.answerDetail) { AnswerDetail.BRIEF -> 0.25f; AnswerDetail.BALANCED -> 0.40f; AnswerDetail.DETAILED -> 0.55f } },
     )
     private val controller = RequestController(manager, router, contextManager)
 

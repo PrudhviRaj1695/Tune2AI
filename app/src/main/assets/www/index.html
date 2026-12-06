@@ -152,6 +152,15 @@
                 <input type="checkbox" role="switch" id="background-sync-switch" />
               </label>
               <label class="switch-row">
+                <span><strong>Context window</strong><small>How much text the model can read at once, passages from your documents included. Automatic picks the largest size your phone's memory allows for each model (4096 to 16384). A bigger window fits more of your documents but takes longer to read before answering.</small></span>
+                <select id="context-window">
+                  <option value="0">Automatic</option>
+                  <option value="4096">4096</option>
+                  <option value="8192">8192</option>
+                  <option value="16384">16384</option>
+                </select>
+              </label>
+              <label class="switch-row">
                 <span><strong>Answer detail</strong><small>Detailed covers every relevant point and names the document each came from, and takes longer to write. Brief gives just the answer.</small></span>
                 <select id="answer-detail">
                   <option value="brief">Brief</option>

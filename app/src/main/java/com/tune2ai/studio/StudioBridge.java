@@ -947,6 +947,7 @@ final class StudioBridge {
             o.put("neighbors", ai.getKnowledge().getIncludeNeighbors());
             o.put("documentsOnly", ai.getKnowledge().getDocumentsOnly());
             o.put("backgroundSync", BackgroundSync.enabled(activity));
+            o.put("contextWindow", settingsPrefs().getInt("contextWindow", 0));
             o.put("ocr", connector.ocrEnabled());
             o.put("answerDetail", ai.getKnowledge().getAnswerDetail().getId());
             int stale = 0;
@@ -1445,6 +1446,48 @@ final class StudioBridge {
             }
         }
         if (added) modelsChanged();
+        refreshContextWindows();
+    }
+
+    /** Context window for a chat model file: the setting if the user chose one, else sized to the model and this phone's RAM. */
+    private int chatContext(File file) {
+        int chosen = settingsPrefs().getInt("contextWindow", 0);
+        if (chosen > 0) return chosen;
+        return ModelAdvisor.contextFor(file.length(), ai.resources().getTotalMemoryBytes());
+    }
+
+    /**
+     * Brings registered chat models to the window {@link #chatContext} gives them. A model that is loaded keeps the
+     * window it was loaded with until it is unloaded, so it is left for the next time this runs.
+     */
+    private void refreshContextWindows() {
+        boolean changed = false;
+        for (ModelInfo info : ai.getModels().listBlocking()) {
+            ModelDescriptor d = info.getDescriptor();
+            if (!d.getTasks().contains(Task.CHAT) || !"gguf".equals(d.getFormat())) continue;
+            if (info.getState() instanceof com.tune2ai.sdk.api.ModelState.Loaded || info.getState() instanceof com.tune2ai.sdk.api.ModelState.Loading) continue;
+            File file = new File(d.getPath());
+            if (!file.isFile()) continue;
+            ModelDescriptor fresh = descriptorFor(file);
+            if (fresh.getContextLength() != d.getContextLength()) {
+                ai.getModels().registerBlocking(fresh);
+                changed = true;
+            }
+        }
+        if (changed) modelsChanged();
+    }
+
+    /** Context window in tokens: 0 = automatic (sized to each model and this phone), else 4096, 8192 or 16384. */
+    @JavascriptInterface
+    public void setContextWindow(int tokens) {
+        boolean valid = tokens == 0;
+        for (int step : ModelAdvisor.CONTEXT_STEPS) valid |= tokens == step;
+        if (!valid) return;
+        settingsPrefs().edit().putInt("contextWindow", tokens).apply();
+        io.execute(() -> {
+            refreshContextWindows();
+            notice("Context window set. A model that is loaded now uses it after it is unloaded or Studio restarts.");
+        });
     }
 
     private ModelDescriptor descriptorFor(File file) {
@@ -1453,7 +1496,7 @@ final class StudioBridge {
         ModelAdvisor.Entry known = ModelAdvisor.find(id); // downloaded from the catalog: use its tidy name
         boolean embedder = known != null && ModelAdvisor.isEmbedder(known);
         boolean reranker = known != null && ModelAdvisor.isReranker(known);
-        int context = embedder ? ModelAdvisor.embedderContext(known) : reranker ? ModelAdvisor.rerankerContext(known) : CONTEXT_LENGTH;
+        int context = embedder ? ModelAdvisor.embedderContext(known) : reranker ? ModelAdvisor.rerankerContext(known) : chatContext(file);
         return new ModelDescriptor(
                 id,
                 known != null ? known.name : base.replace('-', ' ').replace('_', ' '),

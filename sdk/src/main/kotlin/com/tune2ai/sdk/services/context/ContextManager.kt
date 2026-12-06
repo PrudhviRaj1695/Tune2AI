@@ -67,6 +67,8 @@ class ContextManager(
     private val contextInLatestMessage: Boolean = false,
     /** Most tokens of retrieved and app context per request; null: a quarter of the model's input room. */
     private val contextBudgetTokens: Int? = null,
+    /** Share of the input window (after the reply's room) that context sources may use, read on every request. */
+    private val contextShare: () -> Float = { DEFAULT_CONTEXT_SHARE },
 ) : ContextAssembler {
 
     override suspend fun assemble(messages: List<ChatMessage>, model: ModelDescriptor, options: RequestOptions, remote: Boolean): AssembledContext {
@@ -101,8 +103,12 @@ class ContextManager(
             // prompt, the question, and a little history.
             val fixed = countTokens(systemParts.joinToString("\n\n")) + countTokens(question) + 3 * MESSAGE_OVERHEAD
             val guardCost = if (privacy?.redactSensitive == true) countTokens(GUARD_INSTRUCTIONS) else 0
-            var room = minOf(contextBudgetTokens ?: (budget / 4), budget - fixed - MIN_HISTORY_TOKENS) - guardCost
+            var room = minOf(contextBudgetTokens ?: (budget * contextShare().coerceIn(0.1f, 0.8f)).toInt(), budget - fixed - MIN_HISTORY_TOKENS) - guardCost
             for (source in sources) {
+                // The source's own instructions ("Passages from the user's documents… cite like [1]…") take room too.
+                val wrapper = runCatching { countTokens(source.render(listOf(ContextItem("wrapper", "")))) }.getOrDefault(0)
+                if (room - wrapper < MIN_USEFUL_ITEM_TOKENS) continue
+                room -= wrapper
                 val fetched = source.fetch(searchQuery, model).map { item ->
                     val r = privacy?.apply(item.text) ?: return@map item
                     hidden += r.total
@@ -230,6 +236,7 @@ class ContextManager(
 
     private companion object {
         const val MESSAGE_OVERHEAD = 4 // role markers added by chat templates
+        const val DEFAULT_CONTEXT_SHARE = 0.25f
         const val ITEM_OVERHEAD = 6 // the item's label and separators
         const val MIN_HISTORY_TOKENS = 256 // context never takes the room of the last exchange or two
         const val MIN_USEFUL_ITEM_TOKENS = 120

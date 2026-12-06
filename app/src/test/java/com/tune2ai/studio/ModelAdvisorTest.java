@@ -186,4 +186,17 @@ public class ModelAdvisorTest {
         assertEquals(ModelAdvisor.Fit.UNSUPPORTED, ModelAdvisor.assessHelper(e, 6_000_000_000L, 3_000_000_000L, 20_000_000_000L, false).fit);
         assertEquals(ModelAdvisor.Fit.TOO_LARGE, ModelAdvisor.assessHelper(ModelAdvisor.BGE_RERANKER, 6_000_000_000L, 100_000_000L, 20_000_000_000L, true).fit);
     }
+
+    @Test
+    public void contextWindowGrowsWithRamAndShrinksWithModelSize() {
+        // Phones report less than the marketed RAM: "8 GB" reports about 7.4, "12 GB" about 11.5, "4 GB" about 3.7.
+        // A 2 GB model (a 3B at Q4): an 8 GB phone gets 8192, a 12 GB phone 16384, a 4 GB phone stays at the floor.
+        assertEquals(8192, ModelAdvisor.contextFor(2 * GB, (long) (7.4 * GB)));
+        assertEquals(16384, ModelAdvisor.contextFor(2 * GB, (long) (11.5 * GB)));
+        assertEquals(4096, ModelAdvisor.contextFor(2 * GB, (long) (3.7 * GB)));
+        // A small model leaves room for more context on the same phone.
+        assertEquals(16384, ModelAdvisor.contextFor(GB, (long) (7.4 * GB)));
+        // Never below the floor, even when nothing fits.
+        assertEquals(4096, ModelAdvisor.contextFor(5 * GB, (long) (3.7 * GB)));
+    }
 }
