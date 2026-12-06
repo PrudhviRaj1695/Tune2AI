@@ -251,13 +251,16 @@ class RagEngine(
         if (phrases.isNotEmpty() || literals.isNotEmpty()) {
             val spaced = HashMap<IndexedChunk, String>()
             fun text(c: IndexedChunk) = spaced.getOrPut(c) { " " + Targets.normalize(c.text) + " " }
+            // Candidates come from the keyword postings; only those are checked on their real text.
+            suspend fun candidates(wanted: List<String>) =
+                keywords.containing(wanted.flatMap { terms(it) }).filter { c -> wanted.all { text(c).contains(" $it ") } }
             if (phrases.isNotEmpty()) {
-                val exact = chunks.filter { c -> phrases.all { text(c).contains(" $it ") } }
+                val exact = candidates(phrases)
                 // Only when something matches: a phrase the documents do not contain must not hide everything else.
                 if (exact.isNotEmpty()) ranked = (ranked.filter { it in exact } + exact).distinct()
             }
             if (literals.isNotEmpty()) {
-                val exact = chunks.filter { c -> literals.all { text(c).contains(" $it ") } }
+                val exact = candidates(literals)
                 if (exact.isNotEmpty()) ranked = (exact.sortedBy { c -> ranked.indexOf(c).let { if (it < 0) Int.MAX_VALUE else it } } + ranked).distinct()
             }
         }

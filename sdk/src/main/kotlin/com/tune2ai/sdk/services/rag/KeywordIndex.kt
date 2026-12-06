@@ -55,6 +55,19 @@ internal class KeywordIndex {
     }
 
     /**
+     * Chunks whose indexed text contains every one of [terms] (an exact lookup through the postings, not a scan of
+     * the corpus). A superset of the chunks that contain a phrase or identifier: callers confirm on the real text.
+     * Call after [rank], which brings the index up to date.
+     */
+    suspend fun containing(terms: List<String>): List<IndexedChunk> = lock.withLock {
+        val distinct = terms.distinct()
+        if (distinct.isEmpty()) return@withLock emptyList()
+        val lists = distinct.map { postings[it] ?: return@withLock emptyList() }.sortedBy { it.size }
+        val rest = lists.drop(1).map { l -> l.map { it.chunk }.toHashSet() }
+        lists.first().map { it.chunk }.filter { c -> rest.all { c in it } }
+    }
+
+    /**
      * Words in the index within one typo (two for long words) of [term], best first, at most two. Short words and
      * anything with a digit are never corrected (a wrong guess for "4400" or "VPN" is worse than no match), and a
      * correction must start with the same letter, which is where people rarely slip.
