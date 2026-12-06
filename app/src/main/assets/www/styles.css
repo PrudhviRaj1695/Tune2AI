@@ -328,6 +328,7 @@ button.chip { border: 0; cursor: pointer; }
 .chip[data-state="cancelled"] { background: var(--warn-soft); color: var(--warn); }
 .chip[data-state="failed"] { background: var(--danger-soft); color: var(--danger); }
 .error-text { color: var(--danger); font-size: 14px; }
+.cut-note { color: var(--ink-3); font-size: 14px; margin: 6px 0 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
 /* Composer: one floating card with the Local intelligence chip, the info link, and send */
 .accuracy-notice { margin: 0 20px 8px; color: var(--ink-3); font-size: 11px; line-height: 1.4; text-align: center; }

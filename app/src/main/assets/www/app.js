@@ -1302,7 +1302,7 @@ function liveSource(prompt, emit) {
     if (e.type === "completed") {
       const firstMs = e.firstTokenMillis ?? first ?? 0;
       const tps = Math.round((e.tokens * 1000) / Math.max(1, e.totalMillis - firstMs));
-      emit({ type: "completed", tokens: e.tokens, tps, totalMs: e.totalMillis, firstMs, hardware: e.hardware || null });
+      emit({ type: "completed", tokens: e.tokens, tps, totalMs: e.totalMillis, firstMs, hardware: e.hardware || null, limit: e.limit || null });
     } else {
       emit(e); // failed or cancelled
     }
@@ -1549,6 +1549,11 @@ document.addEventListener("click", (event) => {
   }
   const retry = event.target.closest("[data-retry]");
   if (retry && !state.run) run(retry.closest(".msg")._prompt);
+  const more = event.target.closest("[data-continue]");
+  if (more && !state.run) {
+    more.closest(".cut-note").remove();
+    run("Continue");
+  }
 });
 
 /* Stats under each reply: time to first token, total time, speed, length, and the hardware it ran on. Tap for the full run details. */
@@ -1631,6 +1636,14 @@ function run(text) {
       }
       renderAnswer(msg);
       renderSourceChips(msg);
+      // The reply used every token it was allowed: it was probably cut off mid-thought, so offer to carry on.
+      const cutOff = live && stats.limit && stats.tokens >= stats.limit - 2;
+      if (cutOff) {
+        const note = document.createElement("p");
+        note.className = "cut-note";
+        note.innerHTML = `Reply stopped at the length limit. <button class="chip" type="button" data-continue>Continue</button>`;
+        foot.before(note);
+      }
       foot.innerHTML = `
         <button class="foot-action" type="button" data-copy-reply aria-label="Copy reply">${svgIcon("i-copy")}</button>
         <button class="foot-action" type="button" data-retry aria-label="Ask again">${svgIcon("i-refresh")}</button>

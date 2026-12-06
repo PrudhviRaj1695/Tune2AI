@@ -109,7 +109,10 @@ class PromptAndContextTest {
         context.assemble(earlier + ChatMessage.user("and when did he send it?"), fakeModel(), RequestOptions(maxTokens = 64))
         context.assemble(earlier + ChatMessage.user("thanks"), fakeModel(), RequestOptions(maxTokens = 64))
         context.assemble(earlier + ChatMessage.user("Which hotel is booked for the Goa trip next month?"), fakeModel(), RequestOptions(maxTokens = 64))
+        // "Continue" (the Studio button after a reply cut at its limit) finds the same passages as the question did.
+        context.assemble(earlier + ChatMessage.user("Continue"), fakeModel(), RequestOptions(maxTokens = 64))
 
+        assertTrue(queries[3].contains("Ravi") && queries[3].contains("rent"))
         assertTrue(queries[0].contains("Ravi") && queries[0].contains("when did he send it"))
         assertEquals("thanks", queries[1])
         assertEquals("Which hotel is booked for the Goa trip next month?", queries[2])

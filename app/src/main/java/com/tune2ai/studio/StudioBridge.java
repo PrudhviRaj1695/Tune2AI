@@ -113,6 +113,7 @@ final class StudioBridge {
                     null,
                     Collections.singletonMap("today", MainActivity.today()));
             String prompt = req.getString("prompt");
+            replyLimits.put(id, options.getMaxTokens());
             runModels.put(id, "remote".equals(req.optString("backend")) ? "remote" : req.isNull("model") ? "" : req.getString("model"));
             Cancellable handle = ai.getChat().session(sessionOf(req)).stream(prompt, options, event -> deliver(id, event));
             running.put(id, handle);
@@ -1510,6 +1511,7 @@ final class StudioBridge {
     }
 
     /** Request id -> model id the page asked for ("" = default, "remote" = remote backend), to report the hardware used. */
+    private final java.util.Map<String, Integer> replyLimits = new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.Map<String, String> runModels = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** "NPU (Hexagon, HTP)", "GPU (…)", "CPU" or "Remote" for a finished request; null when unknown. */
@@ -1547,6 +1549,8 @@ final class StudioBridge {
                 o.put("tokens", c.getUsage().getOutputTokens());
                 o.put("firstTokenMillis", c.getUsage().getFirstTokenMillis() == null ? JSONObject.NULL : c.getUsage().getFirstTokenMillis());
                 o.put("totalMillis", c.getUsage().getTotalMillis());
+                Integer limit = replyLimits.get(id);
+                if (limit != null) o.put("limit", limit); // lets the page tell a reply cut at the limit from one that ended
                 String hw = hardwareUsed(id);
                 if (hw != null) o.put("hardware", hw);
             } else if (event instanceof Tune2AIEvent.Cancelled) {
@@ -1563,6 +1567,7 @@ final class StudioBridge {
             return;
         }
         if (event instanceof Tune2AIEvent.Terminal) {
+            replyLimits.remove(id);
             running.remove(id);
             modelsChanged(); // load state may have changed
         }
