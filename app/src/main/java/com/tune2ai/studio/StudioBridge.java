@@ -246,6 +246,118 @@ final class StudioBridge {
         knowledgeChanged();
     }
 
+    // ---------- Accuracy check: what reaches the model ----------
+
+    private static final int MAX_EVAL_CASES = 50;
+
+    /** Saved check questions as JSON: [{"q": "...", "facts": ["..."]}]. */
+    @JavascriptInterface
+    public String evalCases() {
+        return settingsPrefs().getString("evalCases", "[]");
+    }
+
+    @JavascriptInterface
+    public void saveEvalCases(String json) {
+        try {
+            JSONArray in = new JSONArray(json);
+            JSONArray out = new JSONArray();
+            for (int i = 0; i < in.length() && out.length() < MAX_EVAL_CASES; i++) {
+                JSONObject c = in.getJSONObject(i);
+                out.put(new JSONObject().put("q", c.optString("q")).put("facts", c.optJSONArray("facts") == null ? new JSONArray() : c.getJSONArray("facts")));
+            }
+            settingsPrefs().edit().putString("evalCases", out.toString()).apply();
+        } catch (JSONException e) {
+            notice("Could not save the questions: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Runs the saved questions through search and the context fitting a chat request uses (no reply is written) and
+     * reports, per question, whether the facts were found and whether they were still there after fitting the model's
+     * window. The result goes to {@code window.tune2ai.onEval}; the last runs are kept to compare changes.
+     */
+    @JavascriptInterface
+    public void runEval(String modelId) {
+        io.execute(() -> {
+            JSONObject result = new JSONObject();
+            try {
+                JSONArray saved = new JSONArray(evalCases());
+                java.util.List<com.tune2ai.sdk.api.ContextCase> cases = new java.util.ArrayList<>();
+                JSONArray names = new JSONArray();
+                for (int i = 0; i < saved.length(); i++) {
+                    JSONObject c = saved.getJSONObject(i);
+                    java.util.List<String> facts = new java.util.ArrayList<>();
+                    JSONArray f = c.optJSONArray("facts");
+                    for (int j = 0; f != null && j < f.length(); j++) if (!f.getString(j).trim().isEmpty()) facts.add(f.getString(j).trim());
+                    if (c.optString("q").trim().isEmpty() || facts.isEmpty()) continue;
+                    cases.add(new com.tune2ai.sdk.api.ContextCase(c.getString("q").trim(), facts));
+                    names.put(c.getString("q").trim());
+                }
+                if (cases.isEmpty()) {
+                    result.put("error", "Add at least one question with the fact its answer must contain.");
+                } else {
+                    com.tune2ai.sdk.api.ContextReport report = ai.evaluateContextBlocking(
+                            cases, modelId == null || modelId.isEmpty() || "null".equals(modelId) ? null : modelId,
+                            replyTokens(512), Collections.singletonMap("today", MainActivity.today()));
+                    JSONArray rows = new JSONArray();
+                    for (int i = 0; i < report.getResults().size(); i++) {
+                        com.tune2ai.sdk.api.ContextCaseResult r = report.getResults().get(i);
+                        rows.put(new JSONObject().put("q", names.getString(i)).put("retrieved", r.getRetrieved())
+                                .put("delivered", r.getDelivered()).put("tokens", r.getTokens()).put("omitted", r.getOmitted()));
+                    }
+                    result.put("model", report.getModelId()).put("contextLength", report.getContextLength())
+                            .put("foundRate", Math.round(report.getRetrievedRate() * 100))
+                            .put("deliveredRate", Math.round(report.getDeliveredRate() * 100))
+                            .put("lostToBudget", report.getLostToBudget().size())
+                            .put("missedBySearch", report.getMissedBySearch().size())
+                            .put("at", System.currentTimeMillis()).put("results", rows);
+                    JSONArray history = new JSONArray(settingsPrefs().getString("evalHistory", "[]"));
+                    JSONArray kept = new JSONArray();
+                    JSONObject summary = new JSONObject().put("at", result.get("at")).put("model", report.getModelId())
+                            .put("contextLength", report.getContextLength()).put("foundRate", result.get("foundRate"))
+                            .put("deliveredRate", result.get("deliveredRate")).put("cases", rows.length());
+                    kept.put(summary);
+                    for (int i = 0; i < history.length() && kept.length() < 10; i++) kept.put(history.get(i));
+                    settingsPrefs().edit().putString("evalHistory", kept.toString()).apply();
+                    result.put("history", kept);
+                }
+            } catch (Exception e) {
+                try {
+                    result.put("error", "The check failed: " + e.getMessage());
+                } catch (JSONException ignored) {
+                    // key and value are plain strings
+                }
+            }
+            callJs("window.tune2ai && window.tune2ai.onEval && window.tune2ai.onEval(" + JSONObject.quote(result.toString()) + ")");
+        });
+    }
+
+    /** What a chat request for [question] would give the model; the result goes to {@code window.tune2ai.onPreview}. */
+    @JavascriptInterface
+    public void runPreview(String question, String modelId) {
+        io.execute(() -> {
+            JSONObject result = new JSONObject();
+            try {
+                com.tune2ai.sdk.api.ContextPreview p = ai.previewContextBlocking(question,
+                        modelId == null || modelId.isEmpty() || "null".equals(modelId) ? null : modelId,
+                        replyTokens(512), Collections.singletonMap("today", MainActivity.today()));
+                JSONArray included = new JSONArray();
+                for (String s : p.getIncluded()) included.put(s);
+                JSONArray omitted = new JSONArray();
+                for (String s : p.getOmitted()) omitted.put(s);
+                result.put("model", p.getModelId()).put("contextLength", p.getContextLength()).put("tokens", p.getTokens())
+                        .put("summary", p.getSummary()).put("included", included).put("omitted", omitted).put("text", p.getText());
+            } catch (Exception e) {
+                try {
+                    result.put("error", e.getMessage() == null ? "Could not build the context." : e.getMessage());
+                } catch (JSONException ignored) {
+                    // plain string
+                }
+            }
+            callJs("window.tune2ai && window.tune2ai.onPreview && window.tune2ai.onPreview(" + JSONObject.quote(result.toString()) + ")");
+        });
+    }
+
     /** Whether scanned pages and photos of documents are read with text recognition (on the phone). */
     @JavascriptInterface
     public void setOcr(boolean on) {

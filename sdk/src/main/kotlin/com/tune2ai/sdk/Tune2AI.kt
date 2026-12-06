@@ -2,6 +2,15 @@ package com.tune2ai.sdk
 
 import android.content.Context
 import com.tune2ai.sdk.api.AgentApi
+import com.tune2ai.sdk.api.AnswerDetail
+import com.tune2ai.sdk.api.ChatMessage
+import com.tune2ai.sdk.api.ContextCase
+import com.tune2ai.sdk.api.ContextCaseResult
+import com.tune2ai.sdk.api.ContextPreview
+import com.tune2ai.sdk.api.ContextReport
+import com.tune2ai.sdk.api.ModelDescriptor
+import com.tune2ai.sdk.api.RequestOptions
+import com.tune2ai.sdk.api.Task
 import com.tune2ai.sdk.api.BackendInfo
 import com.tune2ai.sdk.api.ChatApi
 import com.tune2ai.sdk.api.KnowledgeApi
@@ -21,6 +30,7 @@ import com.tune2ai.sdk.inference.InferenceBackend
 import com.tune2ai.sdk.platform.android.AndroidPlatform
 import com.tune2ai.sdk.services.context.ContextManager
 import com.tune2ai.sdk.services.context.ContextSource
+import com.tune2ai.sdk.services.context.estimateTokens
 import com.tune2ai.sdk.services.embedding.EmbeddingService
 import com.tune2ai.sdk.services.rerank.RerankService
 import com.tune2ai.sdk.services.guard.PrivacyGuard
@@ -68,22 +78,70 @@ class Tune2AI private constructor(
     /** On-device knowledge (RAG): add documents; requests then include the relevant parts. */
     val knowledge = KnowledgeApi(rag, ready)
 
-    private val controller = RequestController(
-        manager,
-        router,
-        ContextManager(
-            prompts,
-            defaultTemplate,
-            sources = contextSources + RagContextSource(rag, { knowledge.passagesPerAnswer }, { knowledge.minSimilarity }, { knowledge.includeNeighbors }, { knowledge.documentsOnly }, { knowledge.answerDetail }, { knowledge.enabled }),
-            privacy = privacy,
-            contextInLatestMessage = contextInLatestMessage,
-            contextBudgetTokens = contextBudgetTokens,
-        ),
+    private val contextManager = ContextManager(
+        prompts,
+        defaultTemplate,
+        sources = contextSources + RagContextSource(rag, { knowledge.passagesPerAnswer }, { knowledge.minSimilarity }, { knowledge.includeNeighbors }, { knowledge.documentsOnly }, { knowledge.answerDetail }, { knowledge.enabled }),
+        privacy = privacy,
+        contextInLatestMessage = contextInLatestMessage,
+        contextBudgetTokens = contextBudgetTokens,
     )
+    private val controller = RequestController(manager, router, contextManager)
 
     val chat = ChatApi(controller, platform.storage, scope, ready)
     val agent = AgentApi(AgentEngine(controller, ToolCallingEngine(tools), redact = { privacy.apply(it).text }), scope, ready)
     val models = ModelsApi(manager, scope, ready)
+
+    /**
+     * What a chat request for [question] would give the model, without running the model: the same search, the same
+     * fitting to the window. Use it to see why an answer was wrong (was the fact there? was it cut?).
+     * [modelId] defaults to the first chat model; [variables] fill the system prompt's placeholders (e.g. "today").
+     */
+    suspend fun previewContext(question: String, modelId: String? = null, maxTokens: Int = 512, variables: Map<String, String> = emptyMap()): ContextPreview {
+        ready.await()
+        val model = chatModel(modelId)
+        val assembled = contextManager.assemble(
+            listOf(ChatMessage.user(question)), model,
+            RequestOptions(model = model.id, maxTokens = maxTokens, promptVariables = variables),
+        )
+        val text = assembled.messages.joinToString("\n\n") { "${it.role.name.lowercase()}: ${it.content}" }
+        return ContextPreview(model.id, model.contextLength, estimateTokens(text), assembled.summary, assembled.included, assembled.omitted, text)
+    }
+
+    /**
+     * Measures, on questions whose answer you know, whether the facts reach the model: found by search, and still
+     * there after fitting the window. Run it before and after a change and compare [ContextReport.deliveredRate].
+     */
+    suspend fun evaluateContext(cases: List<ContextCase>, modelId: String? = null, maxTokens: Int = 512, variables: Map<String, String> = emptyMap()): ContextReport {
+        ready.await()
+        val model = chatModel(modelId)
+        val limit = knowledge.passagesPerAnswer + if (knowledge.answerDetail == AnswerDetail.DETAILED) 2 else 0
+        val results = cases.map { case ->
+            val found = rag.retrieveAll(case.question, limit, knowledge.minSimilarity, knowledge.includeNeighbors)
+            val preview = previewContext(case.question, model.id, maxTokens, variables)
+            ContextCaseResult(
+                case,
+                retrieved = case.foundIn(found.joinToString("\n") { it.text }),
+                delivered = case.foundIn(preview.text.substringAfter("\nuser: ", preview.text)),
+                tokens = preview.tokens,
+                omitted = preview.omitted.count { !it.startsWith("conversation") },
+            )
+        }
+        return ContextReport(model.id, model.contextLength, results)
+    }
+
+    /** Blocking [previewContext] for Java callers. Call from a background thread. */
+    fun previewContextBlocking(question: String, modelId: String?, maxTokens: Int, variables: Map<String, String>): ContextPreview =
+        runBlocking { previewContext(question, modelId, maxTokens, variables) }
+
+    /** Blocking [evaluateContext] for Java callers. Call from a background thread. */
+    fun evaluateContextBlocking(cases: List<ContextCase>, modelId: String?, maxTokens: Int, variables: Map<String, String>): ContextReport =
+        runBlocking { evaluateContext(cases, modelId, maxTokens, variables) }
+
+    private fun chatModel(id: String?): ModelDescriptor =
+        manager.models().firstOrNull { it.id == id && Task.CHAT in it.tasks }
+            ?: manager.models().firstOrNull { Task.CHAT in it.tasks }
+            ?: throw Tune2AIException.InvalidRequest("No chat model is registered")
 
     /** Registered backends and whether each can run right now. */
     fun backends(): List<BackendInfo> = backends.describe()

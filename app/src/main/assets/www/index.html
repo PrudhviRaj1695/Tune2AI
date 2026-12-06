@@ -161,6 +161,24 @@
               </label>
           </div>
 
+          <h3 class="label">Accuracy check</h3>
+          <div class="card eval-card">
+            <p class="hint">Add questions whose answer you know, with a fact the answer must contain (a figure, a name, a date). The check shows, for each, whether search found the fact and whether it was still in what the model was given after fitting its context window. No reply is written.</p>
+            <div id="eval-cases"></div>
+            <div class="eval-actions">
+              <button class="pill-button" type="button" id="eval-add">Add question</button>
+              <button class="pill-button" type="button" id="eval-run">Run check</button>
+            </div>
+            <div id="eval-result"></div>
+            <details class="eval-preview">
+              <summary>Show what the model is given for a question</summary>
+              <input type="text" id="preview-q" placeholder="Type a question you asked" autocomplete="off" />
+              <button class="pill-button" type="button" id="preview-run">Show</button>
+              <div id="preview-meta"></div>
+              <pre id="preview-out"></pre>
+            </details>
+          </div>
+
           <h3 class="label">Connect</h3>
           <div class="card list">
             <div class="list-row">

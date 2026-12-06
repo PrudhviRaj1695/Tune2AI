@@ -687,6 +687,7 @@ function loadKnowledge() {
   knowledge = live ? JSON.parse(bridge.knowledgeStatus()) : knowledge || structuredClone(PREVIEW_KNOWLEDGE);
   if (knowledge.embedder.downloading && !downloads[knowledge.embedder.id]) downloads[knowledge.embedder.id] = { received: 0, total: knowledge.embedder.sizeBytes };
   renderKnowledge();
+  loadEvalCases();
   renderRuntime(); // the Sources context pill and trace list depend on it
 }
 
@@ -1314,12 +1315,101 @@ function liveSource(prompt, emit) {
   };
 }
 
+/* ---------- Accuracy check: did the facts reach the model? ---------- */
+var evalCases = null;
+
+function loadEvalCases() {
+  if (evalCases) return;
+  try { evalCases = live ? JSON.parse(bridge.evalCases() || "[]") : [{ q: "How many days of annual leave do I get?", facts: ["24 days"] }]; }
+  catch { evalCases = []; }
+  renderEvalCases();
+}
+
+function renderEvalCases() {
+  $("#eval-cases").innerHTML = evalCases.map((c, i) => `
+    <div class="eval-case">
+      <input type="text" data-eval-q="${i}" placeholder="Question" value="${escapeHtml(c.q || "")}" autocomplete="off" />
+      <input type="text" data-eval-f="${i}" placeholder="Must contain (separate several with ;)" value="${escapeHtml((c.facts || []).join("; "))}" autocomplete="off" />
+      <button class="icon-button small" type="button" data-eval-del="${i}" aria-label="Remove question">${svgIcon("i-close")}</button>
+    </div>`).join("");
+}
+
+let evalSaveTimer = null;
+function saveEvalCases() {
+  clearTimeout(evalSaveTimer);
+  evalSaveTimer = setTimeout(() => { if (live) bridge.saveEvalCases(JSON.stringify(evalCases)); }, 400);
+}
+
+$("#eval-cases").addEventListener("input", (event) => {
+  const q = event.target.dataset.evalQ, f = event.target.dataset.evalF;
+  if (q !== undefined) evalCases[q].q = event.target.value;
+  if (f !== undefined) evalCases[f].facts = event.target.value.split(";").map((x) => x.trim()).filter(Boolean);
+  saveEvalCases();
+});
+$("#eval-cases").addEventListener("click", (event) => {
+  const del = event.target.closest("[data-eval-del]");
+  if (!del) return;
+  evalCases.splice(Number(del.dataset.evalDel), 1);
+  renderEvalCases();
+  saveEvalCases();
+});
+$("#eval-add").addEventListener("click", () => {
+  loadEvalCases();
+  evalCases.push({ q: "", facts: [] });
+  renderEvalCases();
+});
+$("#eval-run").addEventListener("click", () => {
+  loadEvalCases();
+  const button = $("#eval-run");
+  button.disabled = true;
+  button.textContent = "Running…";
+  $("#eval-result").innerHTML = "";
+  if (live) bridge.runEval(state.model || "");
+  else setTimeout(() => window.tune2ai.onEval(JSON.stringify({ model: "demo", contextLength: 4096, foundRate: 100, deliveredRate: 50, lostToBudget: 1, missedBySearch: 0, results: evalCases.map((c, i) => ({ q: c.q, retrieved: true, delivered: i % 2 === 0, tokens: 900, omitted: i % 2 ? 2 : 0 })), history: [] })), 600);
+});
+
+function showEval(json) {
+  const r = JSON.parse(json);
+  const button = $("#eval-run");
+  button.disabled = false;
+  button.textContent = "Run check";
+  if (r.error) { $("#eval-result").innerHTML = `<p class="eval-error">${escapeHtml(r.error)}</p>`; return; }
+  const prev = (r.history || [])[1];
+  const delta = prev ? ` (${r.deliveredRate - prev.deliveredRate >= 0 ? "+" : ""}${r.deliveredRate - prev.deliveredRate} since the last run)` : "";
+  const advice = r.lostToBudget > 0
+    ? `${r.lostToBudget} found by search but cut when fitting the ${r.contextLength}-token window: the window is too small for these answers.`
+    : r.missedBySearch > 0 ? `${r.missedBySearch} not found by search: the fact is not in the indexed text, or search did not rank it.` : "Every fact reached the model.";
+  $("#eval-result").innerHTML = `
+    <p class="eval-summary"><strong>Found ${r.foundRate}% · given to the model ${r.deliveredRate}%</strong>${escapeHtml(delta)}<br><small>${escapeHtml(advice)} Model ${escapeHtml(r.model)}, window ${r.contextLength} tokens.</small></p>
+    <ul class="eval-list">${r.results.map((c) => `
+      <li class="${c.delivered ? "is-ok" : "is-bad"}"><span>${c.delivered ? "✓" : "✗"}</span>
+        <span>${escapeHtml(c.q)}<small>${c.delivered ? "given to the model" : c.retrieved ? "found, then cut to fit the window" : "not found by search"} · ≈${c.tokens} tokens${c.omitted ? ` · ${c.omitted} left out` : ""}</small></span></li>`).join("")}</ul>`;
+}
+
+$("#preview-run").addEventListener("click", () => {
+  const q = $("#preview-q").value.trim();
+  if (!q) return;
+  $("#preview-meta").textContent = "Working…";
+  $("#preview-out").textContent = "";
+  if (live) bridge.runPreview(q, state.model || "");
+  else setTimeout(() => window.tune2ai.onPreview(JSON.stringify({ model: "demo", contextLength: 4096, tokens: 1200, summary: "Rag · ≈1200 tokens", included: ["rag:Lisbon trip.md#2"], omitted: [], text: "system: …\n\nuser: [1] Lisbon trip.md\n…\n\nQuestion: " + q })), 400);
+});
+
+function showPreview(json) {
+  const r = JSON.parse(json);
+  if (r.error) { $("#preview-meta").textContent = r.error; $("#preview-out").textContent = ""; return; }
+  $("#preview-meta").textContent = `${r.model} · window ${r.contextLength} tokens · ≈${r.tokens} used · ${r.included.length} items in${r.omitted.length ? `, ${r.omitted.length} left out (${r.omitted.slice(0, 4).join(", ")})` : ""}`;
+  $("#preview-out").textContent = r.text;
+}
+
 window.tune2ai = {
   onEvent: (e) => liveListeners.get(e.id)?.(e),
   onModelsChanged: () => loadLiveModels(),
   onNotice: (text) => toast(text),
   onDownload: (e) => onDownload(e),
   onKnowledgeChanged: () => loadKnowledge(),
+  onEval: (json) => showEval(json),
+  onPreview: (json) => showPreview(json),
   onConnectionsChanged: () => { if (state.view === "intelligence" || connections) loadConnections(); },
   onOpenSources: () => showView("intelligence"),
 };
