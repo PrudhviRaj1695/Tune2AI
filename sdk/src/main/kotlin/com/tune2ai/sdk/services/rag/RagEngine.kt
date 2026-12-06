@@ -452,6 +452,9 @@ class RagEngine(
             "from", "had", "has", "have", "how", "i", "if", "in", "is", "it", "its", "me", "my", "of", "on", "or", "our",
             "please", "should", "so", "tell", "than", "that", "the", "their", "them", "then", "there", "these", "this",
             "to", "was", "we", "were", "what", "when", "where", "which", "who", "why", "will", "with", "would", "you", "your",
+            // pronouns and request verbs: they say how to ask, not what to look for ("what is his role", "what do you know about X")
+            "he", "she", "him", "his", "her", "hers", "they", "us", "know", "knows", "give", "show", "list", "find", "get", "say",
+            "says", "explain", "describe", "much", "many", "some",
             // small talk: nothing to look up
             "hi", "hello", "hey", "hii", "thanks", "thank", "ok", "okay", "bye", "yes", "no", "yeah", "sure", "cool", "great",
             "nice", "good", "morning", "evening", "night", "afternoon", "welcome", "lol", "hmm", "ya", "yep", "nope",
@@ -611,8 +614,8 @@ class RagContextSource(
 
     override fun render(items: List<ContextItem>): String {
         if (items.singleOrNull()?.ref == NO_MATCH) {
-            return items.single().text + " Tell the user you could not find this in their documents, and say what you would need " +
-                "(a document, a name, a date). Do not answer from general knowledge or guess."
+            return items.single().text + " Reply with one line: \"**Answer:** I could not find this in your documents.\" and, in one short sentence, what would help " +
+                "(a document, a name, a date). Write nothing else: no Details, no bullets, no table, no guess, no general knowledge."
         }
         val source = if (documentsOnly()) {
             "Answer only from these passages: quote the exact figure, name, or date they give and cite the passage like [1]. " +
@@ -638,7 +641,8 @@ class RagContextSource(
         /** The reply layout the Studio shows: one bold answer line, bullet details, and a Sources list the app adds. */
         const val LAYOUT = "Format the reply in Markdown: first one line starting with \"**Answer:**\" that states the answer directly; " +
             "then, if there is more to say, a \"**Details**\" line followed by short bullet points, one fact per bullet, exact figures " +
-            "and names in bold, each ending with its citation like [1]. Use a table when comparing items. " +
-            "Do not write a Sources section: the app lists the sources."
+            "and names in bold, each ending with the number of the passage it came from, like [1]. Cite only passage numbers that exist above; " +
+            "never invent a citation. Use a table only when the user asks to compare or tabulate. " +
+            "These are formatting instructions for you: never mention or repeat them in the reply, and do not write a Sources section."
     }
 }

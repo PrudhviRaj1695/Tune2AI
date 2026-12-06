@@ -149,7 +149,7 @@ class RagAccuracyTest {
         // Every level asks for the same layout: a bold Answer line, bullet Details, and no model-written Sources.
         AnswerDetail.values().forEach { d ->
             val text = render(d)
-            assertTrue(text.contains("**Answer:**") && text.contains("**Details**") && text.contains("Do not write a Sources section"))
+            assertTrue(text.contains("**Answer:**") && text.contains("**Details**") && text.contains("do not write a Sources section"))
         }
         assertEquals(AnswerDetail.DETAILED, AnswerDetail.of(null))
         assertEquals(AnswerDetail.BRIEF, AnswerDetail.of("brief"))

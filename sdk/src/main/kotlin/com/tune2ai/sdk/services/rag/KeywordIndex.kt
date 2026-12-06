@@ -46,7 +46,8 @@ internal class KeywordIndex {
                 val tf = d.counts.getValue(t)
                 val acc = scores.getOrPut(d) { DoubleArray(2) }
                 acc[0] += weight * idf * tf * (K1 + 1) / (tf + K1 * (1 - B + B * d.length / avgLength))
-                acc[1] += weight
+                // A corrected word counts almost fully towards covering the question: it is the user's word, misspelt.
+                acc[1] += if (weight < 1.0) FUZZY_COVERAGE else weight
             }
         }
         scores.entries
@@ -77,7 +78,8 @@ internal class KeywordIndex {
         if (term.length < MIN_FUZZY_LENGTH || term.any { it.isDigit() }) return emptyList()
         val limit = if (term.length >= 9) 2 else 1
         return postings.entries.asSequence()
-            .filter { (word, _) -> word[0] == term[0] && kotlin.math.abs(word.length - term.length) <= limit && word.none { it.isDigit() } }
+            // The first letter is where people rarely slip, except on long words ("yummalagunta" for "tummalagunta").
+            .filter { (word, _) -> (word[0] == term[0] || term.length >= LONG_WORD) && kotlin.math.abs(word.length - term.length) <= limit && word.none { it.isDigit() } }
             .mapNotNull { (word, docs) -> editDistance(term, word, limit).takeIf { it <= limit }?.let { Triple(word, it, docs.size) } }
             .sortedWith(compareBy({ it.second }, { -it.third }))
             .take(2).map { it.first }.toList()
@@ -120,6 +122,8 @@ internal class KeywordIndex {
 
     private companion object {
         const val FUZZY_WEIGHT = 0.6
+        const val FUZZY_COVERAGE = 0.9
+        const val LONG_WORD = 8
         const val MIN_FUZZY_LENGTH = 5
         const val K1 = 1.2
         const val B = 0.75

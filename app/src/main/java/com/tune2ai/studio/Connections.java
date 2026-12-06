@@ -414,8 +414,17 @@ final class Connections {
         Map<Long, List<String>> threads = new LinkedHashMap<>();
         Map<Long, String> who = new HashMap<>();
         String[] cols = {Telephony.Sms.THREAD_ID, Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE, Telephony.Sms.TYPE};
-        try (Cursor c = context.getContentResolver().query(Telephony.Sms.CONTENT_URI, cols, null, null, Telephony.Sms.DATE + " DESC")) {
+        List<com.tune2ai.sdk.services.ingest.BankTransaction> transactions = new ArrayList<>();
+        long oldest = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(400);
+        int scanned = 0;
+        try (Cursor c = context.getContentResolver().query(Telephony.Sms.CONTENT_URI, cols, Telephony.Sms.DATE + " > ?", new String[]{String.valueOf(oldest)}, Telephony.Sms.DATE + " DESC")) {
             while (c != null && c.moveToNext()) {
+                // Every received message of the last ~13 months is checked for payments, so month totals are complete
+                // even for conversations too old or too many to be indexed as text below.
+                if (scanned++ < 30000 && c.getInt(4) != Telephony.Sms.MESSAGE_TYPE_SENT) {
+                    com.tune2ai.sdk.services.ingest.BankTransaction t = com.tune2ai.sdk.services.ingest.BankSms.parse(nullToEmpty(c.getString(2)), c.getLong(3));
+                    if (t != null) transactions.add(t);
+                }
                 long thread = c.getLong(0);
                 if (!threads.containsKey(thread) && threads.size() >= 40) continue;
                 List<String> lines = threads.computeIfAbsent(thread, k -> new ArrayList<>());
@@ -432,6 +441,9 @@ final class Connections {
             Collections.reverse(lines); // oldest first reads naturally
             String name = "SMS with " + who.get(e.getKey());
             docs.add(new Doc("conn:sms:" + e.getKey(), name, "# SMS text messages with " + who.get(e.getKey()) + "\n\n" + String.join("\n", lines)));
+        }
+        for (com.tune2ai.sdk.services.ingest.BankSummaryDoc d : com.tune2ai.sdk.services.ingest.BankSms.monthlyDocuments(transactions, java.time.ZoneId.systemDefault())) {
+            docs.add(new Doc(d.getId(), d.getName(), d.getText()));
         }
         return docs;
     }

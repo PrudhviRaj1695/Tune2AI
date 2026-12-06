@@ -20,9 +20,9 @@ import java.util.regex.Pattern;
  * questions slip through.
  */
 final class PhoneContextSource extends BlockingContextSource {
-    private static final Pattern SMS = Pattern.compile("\\b(sms|texts?|texted|messages?|messaged|msgs?|otp|inbox|sent|send|debited|credited|"
+    private static final Pattern SMS = Pattern.compile("\\b(sms|texts?|texted|mess\\w{2,8}|msgs?|otp|inbox|sent|send|debited|credited|"
             + "transactions?|upi|bank|delivery|delivered|order|courier|bill|payments?|paid|code)\\b");
-    private static final Pattern GENERIC = Pattern.compile("(sms|texts?|texted|messages?|messaged|msgs?|inbox|sent|send)");
+    private static final Pattern GENERIC = Pattern.compile("(sms|texts?|texted|mess\\w{2,8}|msgs?|inbox|sent|send)");
     private static final Pattern CALLS = Pattern.compile("\\b(calls?|called|calling|missed|dialed|dialled|rang)\\b");
     private static final Pattern CALENDAR = Pattern.compile(
             "\\b(calendar|meetings?|events?|schedule|appointments?|agenda|today|tonight|tomorrow|week|weekend|free|busy|plans?)\\b");
@@ -94,7 +94,7 @@ final class PhoneContextSource extends BlockingContextSource {
     public String render(List<ContextItem> items) {
         String now = new java.text.SimpleDateFormat("EEEE d MMMM yyyy, HH:mm", Locale.getDefault()).format(new java.util.Date());
         StringBuilder sb = new StringBuilder("Live data read from the user's phone just now (" + now + "). Use it to answer questions about "
-                + "their messages, calls, calendar, or notifications; if what they ask about is not in it, say so.\n\n");
+                + "their messages, calls, calendar, or notifications; if what they ask about is not in it, say so. This block is not a numbered passage: do not cite it with [n].\n\n");
         for (ContextItem item : items) sb.append(item.getText()).append("\n\n");
         return sb.toString().trim();
     }
