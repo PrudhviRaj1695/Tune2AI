@@ -55,6 +55,7 @@ class RequestController(
     private val context: ContextAssembler = ContextAssembler.PassThrough,
     private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
+    private val evidence: EvidenceLog? = null,
 ) {
 
     fun chat(
@@ -75,6 +76,7 @@ class RequestController(
             emit(Progress(requestId, Stage.ROUTED, "${route.backend.id} · ${route.model.name}"))
 
             val assembled = context.assemble(messages, route.model, options, remote = route.backend.capabilities.requiresNetwork)
+            evidence?.record(requestId, assembled.messages)
             emit(Progress(requestId, Stage.CONTEXT_ASSEMBLED, assembled.summary, assembled.included + assembled.omitted.map { "omitted $it" }))
 
             models.acquire(route.model, route.backend).use { lease ->
@@ -104,4 +106,22 @@ class RequestController(
         if (options.temperature !in 0f..2f) throw InvalidRequest("temperature must be between 0 and 2")
         if (options.deadlineMillis <= 0) throw InvalidRequest("deadlineMillis must be positive")
     }
+}
+
+/**
+ * What the model was given for the last few requests, so an answer can be checked against it afterwards
+ * (`Tune2AI.checkAnswer`). Keeps the system prompt and the user's messages, not earlier assistant replies: a figure
+ * the model invented before must not count as evidence for itself. In memory only, never written or logged (NFR-2).
+ */
+class EvidenceLog(private val capacity: Int = 16) {
+    private val entries = object : LinkedHashMap<String, String>(capacity, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > capacity
+    }
+
+    fun record(requestId: RequestId, messages: List<ChatMessage>) {
+        val text = messages.filter { it.role != Role.ASSISTANT }.joinToString("\n\n") { it.content }
+        synchronized(entries) { entries[requestId.value] = text }
+    }
+
+    fun get(requestId: String): String? = synchronized(entries) { entries[requestId] }
 }

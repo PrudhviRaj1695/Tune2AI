@@ -18,6 +18,9 @@ internal object LlamaNative {
     @JvmStatic external fun load(path: String, contextLength: Int, threads: Int, hardware: Int): Long
 
     /** Why a model is not on the requested hardware (for example "GPU (Adreno 750) failed to start"); empty if it is. */
+    /** Context length the GGUF file at [path] was trained for, read from its header without loading it; 0 if unknown. */
+    @JvmStatic external fun trainedContext(path: String): Int
+
     @JvmStatic external fun backendNote(handle: Long): String
 
     /** True once the NPU/GPU threw during a request; the model must be reloaded on CPU. */

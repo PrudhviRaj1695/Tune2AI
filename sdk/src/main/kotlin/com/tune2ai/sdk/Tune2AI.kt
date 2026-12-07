@@ -88,7 +88,16 @@ class Tune2AI private constructor(
         // The more detail the answer asks for, the more of the window passages may use (a bigger prompt is slower to read).
         contextShare = { when (knowledge.answerDetail) { AnswerDetail.BRIEF -> 0.25f; AnswerDetail.BALANCED -> 0.40f; AnswerDetail.DETAILED -> 0.55f } },
     )
-    private val controller = RequestController(manager, router, contextManager)
+    private val evidence = com.tune2ai.sdk.core.EvidenceLog()
+    private val controller = RequestController(manager, router, contextManager, evidence = evidence)
+
+    /**
+     * Checks [answer], the reply to chat request [requestId], against what the model was given: every figure, date and
+     * bold name that appears nowhere in the passages or the user's messages is listed as unsupported. Null when the
+     * request is unknown or too old (the last 16 requests are kept, in memory only).
+     */
+    fun checkAnswer(requestId: String, answer: String): com.tune2ai.sdk.services.verify.AnswerCheckResult? =
+        evidence.get(requestId)?.let { com.tune2ai.sdk.services.verify.AnswerCheck.check(answer, it) }
 
     val chat = ChatApi(controller, platform.storage, scope, ready)
     val agent = AgentApi(AgentEngine(controller, ToolCallingEngine(tools), redact = { privacy.apply(it).text }), scope, ready)

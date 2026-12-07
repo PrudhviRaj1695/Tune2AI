@@ -1302,7 +1302,7 @@ function liveSource(prompt, emit) {
     if (e.type === "completed") {
       const firstMs = e.firstTokenMillis ?? first ?? 0;
       const tps = Math.round((e.tokens * 1000) / Math.max(1, e.totalMillis - firstMs));
-      emit({ type: "completed", tokens: e.tokens, tps, totalMs: e.totalMillis, firstMs, hardware: e.hardware || null, limit: e.limit || null });
+      emit({ type: "completed", tokens: e.tokens, tps, totalMs: e.totalMillis, firstMs, hardware: e.hardware || null, limit: e.limit || null, requestId: e.requestId });
     } else {
       emit(e); // failed or cancelled
     }
@@ -1636,6 +1636,11 @@ function run(text) {
       }
       renderAnswer(msg);
       renderSourceChips(msg);
+      // Figures, dates and names the reply states that appear nowhere in what the model was given.
+      if (live && stats.requestId) {
+        try { msg._check = JSON.parse(bridge.checkAnswer(stats.requestId, msg._raw) || "null"); } catch { msg._check = null; }
+      }
+      renderCheck(msg, foot);
       // The reply used every token it was allowed: it was probably cut off mid-thought, so offer to carry on.
       const cutOff = live && stats.limit && stats.tokens >= stats.limit - 2;
       if (cutOff) {
@@ -1668,7 +1673,7 @@ function run(text) {
     }
     if (result === "ok" || msg._raw.trim()) {
       state.chat.messages.push({
-        role: "assistant", text: msg._raw, refs: msg._refs, model: model.short,
+        role: "assistant", text: msg._raw, refs: msg._refs, model: model.short, check: msg._check || null,
         remote, status: result,
         stats: result === "ok" ? { firstMs: firstMs ?? 0, totalMs: stats.totalMs, tps: stats.tps, tokens: stats.tokens, hardware: stats.hardware || null } : null, at: Date.now(),
       });
@@ -1804,6 +1809,22 @@ function startNewChat(announce) {
   if (announce) toast("New chat.");
 }
 
+/* Under a reply: which stated figures and names could not be found in what the model read, or that all of them were. */
+function renderCheck(msg, foot) {
+  const c = msg._check;
+  if (!c || !c.checked) return;
+  const note = document.createElement("p");
+  note.className = "check-note";
+  if (c.unsupported.length) {
+    note.dataset.state = "warn";
+    note.innerHTML = `${svgIcon("i-alert")}<span><strong>Not found in your data:</strong> ${c.unsupported.map(escapeHtml).join(", ")}. The model may have made ${c.unsupported.length === 1 ? "this" : "these"} up or worked ${c.unsupported.length === 1 ? "it" : "them"} out; check before relying on ${c.unsupported.length === 1 ? "it" : "them"}.</span>`;
+  } else {
+    note.dataset.state = "ok";
+    note.innerHTML = `${svgIcon("i-check")}<span>All ${c.checked} figures and names in this answer appear in your data.</span>`;
+  }
+  foot.before(note);
+}
+
 /* Redraws a saved reply: Markdown, citations, and the footer, as it looked when it ran. */
 function addSavedAssistant(m, prompt) {
   const msg = document.createElement("article");
@@ -1816,9 +1837,10 @@ function addSavedAssistant(m, prompt) {
     <div class="msg-foot"></div>`;
   $(".msg-head strong", msg).textContent = m.model || "Assistant";
   els.conversation.append(msg);
-  Object.assign(msg, { _raw: m.text || "", _refs: m.refs || [], _prompt: prompt });
+  Object.assign(msg, { _raw: m.text || "", _refs: m.refs || [], _prompt: prompt, _check: m.check || null });
   renderAnswer(msg);
   renderSourceChips(msg);
+  renderCheck(msg, $(".msg-foot", msg));
   $(".msg-foot", msg).innerHTML = m.status === "cancelled" ? `<span class="chip" data-state="cancelled">Cancelled</span>` : `
     <button class="foot-action" type="button" data-copy-reply aria-label="Copy reply">${svgIcon("i-copy")}</button>
     <button class="foot-action" type="button" data-retry aria-label="Ask again">${svgIcon("i-refresh")}</button>

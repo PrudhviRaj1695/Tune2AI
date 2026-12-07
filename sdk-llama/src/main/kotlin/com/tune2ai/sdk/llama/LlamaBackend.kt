@@ -226,6 +226,14 @@ class LlamaBackend @JvmOverloads constructor(
         @JvmStatic
         fun hardwareOf(modelId: String): String? = hardwareByModel[modelId]
 
+        /**
+         * The context length the GGUF file at [path] was trained for, read from its header without loading it; 0 when
+         * unknown. A window above it makes answers worse, so apps should not ask for more.
+         */
+        @JvmStatic
+        fun trainedContext(path: String): Int =
+            try { LlamaNative.trainedContext(path) } catch (e: UnsatisfiedLinkError) { 0 }
+
         /** NPUs/GPUs usable on this phone, best first (e.g. "GPU (Adreno 750)"); empty means CPU only. */
         @JvmStatic
         fun availableAccelerators(): List<String> =

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <climits>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -134,6 +135,15 @@ bool warm_up(Session * s) {
 // A GPU or NPU is used only if it loads the model and passes a warm-up decode; otherwise the model runs on CPU
 // and Session::note says why. `make_cparams` builds the context parameters.
 template <typename MakeParams>
+/** llama_init_from_model, with a thrown error read as "could not create": the caller then tries other settings. */
+static llama_context * init_context(llama_model * model, const llama_context_params & cparams) {
+    try {
+        return llama_init_from_model(model, cparams);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
 Session * open_session(const std::string & path, int mode, MakeParams make_cparams) {
     std::vector<const Accel *> candidates;
     const std::vector<Accel> accels = mode == 1 ? std::vector<Accel>{} : accelerators();
@@ -170,8 +180,15 @@ Session * open_session(const std::string & path, int mode, MakeParams make_cpara
         try {
             model = llama_model_load_from_file(path.c_str(), mparams);
             if (model) {
-                const llama_context_params cparams = make_cparams(model);
-                ctx = llama_init_from_model(model, cparams);
+                llama_context_params cparams = make_cparams(model);
+                ctx = init_context(model, cparams);
+                if (!ctx && ggml_is_quantized(cparams.type_v)) {
+                    // The 8-bit attention cache needs flash attention, which not every device has: 16-bit instead.
+                    __android_log_print(ANDROID_LOG_INFO, TAG, "8-bit KV cache unavailable on %s, using 16-bit", accel ? pick->name.c_str() : "CPU");
+                    cparams.type_k = GGML_TYPE_F16;
+                    cparams.type_v = GGML_TYPE_F16;
+                    ctx = init_context(model, cparams);
+                }
                 if (!ctx) failure = "could not create a context";
                 else {
                     s = new Session();
@@ -288,10 +305,17 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *, void *) {
 
 JNIEXPORT jlong JNICALL
 Java_com_tune2ai_sdk_llama_LlamaNative_load(JNIEnv * env, jclass, jstring path, jint n_ctx, jint n_threads, jint hardware) {
-    Session * s = open_session(str(env, path), hardware, [&](llama_model *) {
+    Session * s = open_session(str(env, path), hardware, [&](llama_model * model) {
         auto cparams = llama_context_default_params();
-        cparams.n_ctx = (uint32_t) n_ctx;
-        cparams.n_batch = std::min<uint32_t>(512, (uint32_t) n_ctx);
+        // Never more than the model was trained on: past that, answers degrade instead of improving.
+        const int32_t trained = llama_model_n_ctx_train(model);
+        const uint32_t ctx_len = (uint32_t) (trained > 0 ? std::min<int32_t>(n_ctx, trained) : n_ctx);
+        cparams.n_ctx = ctx_len;
+        cparams.n_batch = std::min<uint32_t>(512, ctx_len);
+        // 8-bit attention (KV) cache: about half the memory of 16-bit with near-identical answers, so the same phone
+        // holds about twice the context. open_session falls back to 16-bit where the device cannot run it.
+        cparams.type_k = GGML_TYPE_Q8_0;
+        cparams.type_v = GGML_TYPE_Q8_0;
         cparams.n_threads = n_threads;
         // Reading the prompt (prefill) is compute-bound and scales with cores; generating is
         // memory-bound and does best on the big cores alone. So prefill gets more threads.
@@ -304,6 +328,28 @@ Java_com_tune2ai_sdk_llama_LlamaNative_load(JNIEnv * env, jclass, jstring path, 
     // Lets cancellation interrupt long prompt processing, not only the token loop.
     llama_set_abort_callback(s->ctx, [](void * data) { return session(reinterpret_cast<jlong>(data))->cancel.load(); }, s);
     return reinterpret_cast<jlong>(s);
+}
+
+/** The context length a GGUF model was trained for, read from its header without loading it; 0 if unknown. */
+JNIEXPORT jint JNICALL
+Java_com_tune2ai_sdk_llama_LlamaNative_trainedContext(JNIEnv * env, jclass, jstring path_j) {
+    gguf_init_params params = {/*no_alloc =*/ true, /*ctx =*/ nullptr};
+    gguf_context * g = gguf_init_from_file(str(env, path_j).c_str(), params);
+    if (!g) return 0;
+    jint result = 0;
+    const int64_t arch_key = gguf_find_key(g, "general.architecture");
+    if (arch_key >= 0 && gguf_get_kv_type(g, arch_key) == GGUF_TYPE_STRING) {
+        const std::string key = std::string(gguf_get_val_str(g, arch_key)) + ".context_length";
+        const int64_t k = gguf_find_key(g, key.c_str());
+        if (k >= 0) {
+            const gguf_type t = gguf_get_kv_type(g, k);
+            if (t == GGUF_TYPE_UINT32) result = (jint) gguf_get_val_u32(g, k);
+            else if (t == GGUF_TYPE_INT32) result = (jint) gguf_get_val_i32(g, k);
+            else if (t == GGUF_TYPE_UINT64) result = (jint) std::min<uint64_t>(gguf_get_val_u64(g, k), INT32_MAX);
+        }
+    }
+    gguf_free(g);
+    return result;
 }
 
 JNIEXPORT jstring JNICALL

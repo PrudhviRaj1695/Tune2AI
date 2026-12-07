@@ -190,10 +190,14 @@ public class ModelAdvisorTest {
     @Test
     public void contextWindowGrowsWithRamAndShrinksWithModelSize() {
         // Phones report less than the marketed RAM: "8 GB" reports about 7.4, "12 GB" about 11.5, "4 GB" about 3.7.
-        // A 2 GB model (a 3B at Q4): an 8 GB phone gets 8192, a 12 GB phone 16384, a 4 GB phone stays at the floor.
-        assertEquals(8192, ModelAdvisor.contextFor(2 * GB, (long) (7.4 * GB)));
+        // A 2 GB model (a 3B at Q4), with the 8-bit attention cache: a 6 GB phone gets 8192, an 8 GB phone 16384,
+        // a 12 GB phone also 16384 (the automatic limit), a 4 GB phone stays at the floor.
+        assertEquals(8192, ModelAdvisor.contextFor(2 * GB, (long) (5.5 * GB)));
+        assertEquals(16384, ModelAdvisor.contextFor(2 * GB, (long) (7.4 * GB)));
         assertEquals(16384, ModelAdvisor.contextFor(2 * GB, (long) (11.5 * GB)));
         assertEquals(4096, ModelAdvisor.contextFor(2 * GB, (long) (3.7 * GB)));
+        // 32768 is never picked automatically: reading that much before answering takes minutes on a phone.
+        assertEquals(16384, ModelAdvisor.contextFor(GB / 2, 16 * GB));
         // A small model leaves room for more context on the same phone.
         assertEquals(16384, ModelAdvisor.contextFor(GB, (long) (7.4 * GB)));
         // Never below the floor, even when nothing fits.

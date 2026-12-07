@@ -25,23 +25,27 @@ final class ModelAdvisor {
     static final double RAM_BUDGET = 0.35;
     /** Context length Studio loads models with; matches StudioBridge.CONTEXT_LENGTH. */
     static final int CONTEXT_LENGTH = 4096;
-    /** Context sizes Studio chooses between, smallest first. */
-    static final int[] CONTEXT_STEPS = {4096, 8192, 16384};
+    /** Context sizes Studio offers, smallest first. 32768 is offered by hand only: reading that much takes minutes on a phone. */
+    static final int[] CONTEXT_STEPS = {4096, 8192, 16384, 32768};
+    /** Largest window chosen automatically: past it, the time to read the prompt hurts more than the extra room helps. */
+    static final int AUTO_CONTEXT_MAX = 16384;
     /** Share of total RAM a loaded model and its context cache may use together when choosing the window. */
     static final double CONTEXT_RAM_SHARE = 0.55;
 
     /**
-     * Context window for a chat model of [modelBytes] on a phone with [totalRamBytes]: the largest step whose model
-     * plus attention cache fits in {@link #CONTEXT_RAM_SHARE} of the RAM, never below 4096. The cache costs about
-     * 32 to 160 KB per token, growing with model size (a 1.5B model is near 30 KB, a 4B near 140 KB).
+     * Context window for a chat model of [modelBytes] on a phone with [totalRamBytes]: the largest step up to
+     * {@link #AUTO_CONTEXT_MAX} whose model plus attention cache fits in {@link #CONTEXT_RAM_SHARE} of the RAM, never
+     * below 4096. At 16-bit the cache costs about 32 to 160 KB per token, growing with model size (a 1.5B model is
+     * near 30 KB, a 4B near 140 KB); Studio loads it at 8-bit (8.5 bits per value), about 17/32 of that.
      * ponytail: the per-token figure is a size-based estimate; read layers and KV heads from the GGUF header for exact numbers.
+     * A device that cannot run the 8-bit cache falls back to 16-bit, so the window can use up to twice the estimate there.
      */
     static int contextFor(long modelBytes, long totalRamBytes) {
-        long perToken = Math.max(32L * 1024, Math.min(160L * 1024, modelBytes / 16_000));
+        long perToken = Math.max(32L * 1024, Math.min(160L * 1024, modelBytes / 16_000)) * 17 / 32;
         long budget = (long) (totalRamBytes * CONTEXT_RAM_SHARE);
         int chosen = CONTEXT_STEPS[0];
         for (int step : CONTEXT_STEPS) {
-            if (modelBytes + modelBytes / 10 + step * perToken <= budget) chosen = step;
+            if (step <= AUTO_CONTEXT_MAX && modelBytes + modelBytes / 10 + step * perToken <= budget) chosen = step;
         }
         return chosen;
     }

@@ -123,6 +123,21 @@ final class StudioBridge {
     }
 
     /**
+     * Checks a finished reply against what its request gave the model: figures, dates and bold names found nowhere
+     * in the passages or the user's messages. {"checked": n, "unsupported": [...]}, or "" when the request is unknown.
+     */
+    @JavascriptInterface
+    public String checkAnswer(String requestId, String answer) {
+        com.tune2ai.sdk.services.verify.AnswerCheckResult r = ai.checkAnswer(requestId, answer == null ? "" : answer);
+        if (r == null) return "";
+        try {
+            return new JSONObject().put("checked", r.getChecked()).put("unsupported", new JSONArray(r.getUnsupported())).toString();
+        } catch (JSONException e) {
+            return "";
+        }
+    }
+
+    /**
      * A detailed answer from documents needs room to be written: with detail on and knowledge in use, the reply
      * limit is at least this many tokens, whatever smaller value the page sent. Brief and balanced keep the page's value.
      */
@@ -1453,8 +1468,10 @@ final class StudioBridge {
     /** Context window for a chat model file: the setting if the user chose one, else sized to the model and this phone's RAM. */
     private int chatContext(File file) {
         int chosen = settingsPrefs().getInt("contextWindow", 0);
-        if (chosen > 0) return chosen;
-        return ModelAdvisor.contextFor(file.length(), ai.resources().getTotalMemoryBytes());
+        int window = chosen > 0 ? chosen : ModelAdvisor.contextFor(file.length(), ai.resources().getTotalMemoryBytes());
+        // Never more than the model was trained for (SmolLM2: 8192): the budget must match what llama.cpp will load.
+        int trained = LlamaBackend.trainedContext(file.getPath());
+        return trained > 0 ? Math.min(window, trained) : window;
     }
 
     /**
@@ -1478,7 +1495,7 @@ final class StudioBridge {
         if (changed) modelsChanged();
     }
 
-    /** Context window in tokens: 0 = automatic (sized to each model and this phone), else 4096, 8192 or 16384. */
+    /** Context window in tokens: 0 = automatic (sized to each model and this phone), else 4096, 8192, 16384 or 32768. */
     @JavascriptInterface
     public void setContextWindow(int tokens) {
         boolean valid = tokens == 0;
