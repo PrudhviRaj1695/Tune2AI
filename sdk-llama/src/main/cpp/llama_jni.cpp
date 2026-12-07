@@ -131,10 +131,6 @@ bool warm_up(Session * s) {
     return ok;
 }
 
-// Hardware choice from the app: 0 = auto (NPU, then GPU), 1 = CPU, 2 = GPU, 3 = NPU.
-// A GPU or NPU is used only if it loads the model and passes a warm-up decode; otherwise the model runs on CPU
-// and Session::note says why. `make_cparams` builds the context parameters.
-template <typename MakeParams>
 /** llama_init_from_model, with a thrown error read as "could not create": the caller then tries other settings. */
 static llama_context * init_context(llama_model * model, const llama_context_params & cparams) {
     try {
@@ -144,6 +140,10 @@ static llama_context * init_context(llama_model * model, const llama_context_par
     }
 }
 
+// Hardware choice from the app: 0 = auto (NPU, then GPU), 1 = CPU, 2 = GPU, 3 = NPU.
+// A GPU or NPU is used only if it loads the model and passes a warm-up decode; otherwise the model runs on CPU
+// and Session::note says why. `make_cparams` builds the context parameters.
+template <typename MakeParams>
 Session * open_session(const std::string & path, int mode, MakeParams make_cparams) {
     std::vector<const Accel *> candidates;
     const std::vector<Accel> accels = mode == 1 ? std::vector<Accel>{} : accelerators();
