@@ -53,8 +53,16 @@ final class PhoneContextSource extends BlockingContextSource {
             // "My HDFC OTP", "what did Ravi send": read the messages that mention the names and words asked about,
             // not just the newest few (which may not include them). Nothing matched: the newest messages.
             List<String> terms = searchTerms(q);
-            List<String> matching = terms.isEmpty() ? new ArrayList<>() : c.smsMatching(LIMIT, terms);
-            if (!matching.isEmpty()) add(items, "matching SMS", "SMS mentioning " + String.join(", ", terms) + " (best match first)", matching);
+            // "Last week", "in October": look through every message of that period, not only the newest ones.
+            com.tune2ai.sdk.services.ingest.TimeWindow window = com.tune2ai.sdk.services.ingest.TimeWindows.parse(
+                    q, System.currentTimeMillis(), java.time.ZoneId.systemDefault());
+            // The words that name the period are not things a message must contain.
+            if (window != null) terms.removeIf(t -> TIME_WORDS.matcher(t).matches());
+            List<String> matching = terms.isEmpty() && window == null ? new ArrayList<>() : c.smsMatching(LIMIT, terms, window);
+            if (!matching.isEmpty()) {
+                String period = window == null ? "" : " in " + window.getLabel();
+                add(items, "matching SMS", "SMS" + (terms.isEmpty() ? "" : " mentioning " + String.join(", ", terms)) + period + " (best match first)", matching);
+            }
             else add(items, "latest SMS", "Latest SMS messages (newest first)", c.recentSms(LIMIT, null));
         }
         if (CALLS.matcher(q).find() && c.usable("calls")) add(items, "latest calls", "Latest calls (newest first)", c.recentCalls(LIMIT));
@@ -64,6 +72,9 @@ final class PhoneContextSource extends BlockingContextSource {
         }
         return items;
     }
+
+    private static final Pattern TIME_WORDS = Pattern.compile(
+            "(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*|months?|weeks?|days?|yesterday|today|past|previous|this|20\\d\\d|\\d{1,3}");
 
     /** Words in the question that name something to look for: not question words, filler, or the trigger words. */
     static List<String> searchTerms(String lowerQuery) {

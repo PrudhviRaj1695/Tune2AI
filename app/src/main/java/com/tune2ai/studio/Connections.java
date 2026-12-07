@@ -218,14 +218,27 @@ final class Connections {
             progress.update(0, 0, "Reading " + spec.name.toLowerCase(Locale.ROOT) + "…");
             List<Doc> docs = read(spec);
             Set<String> keep = new HashSet<>();
+            Map<String, KnowledgeSource> before = new HashMap<>();
+            for (KnowledgeSource s : knowledge.sourcesBlocking()) {
+                if (spec.id.equals(s.getMetadata().get("connector"))) before.put(s.getId(), s);
+            }
             int done = 0;
             for (Doc d : docs) {
                 progress.update(done++, docs.size(), d.name);
+                keep.add(d.id);
+                String hash = Integer.toHexString(d.text.hashCode()) + ":" + d.text.length();
+                KnowledgeSource old = before.get(d.id);
+                // Unchanged since the last sync: keep it as is. Embedding every message again on each refresh is what
+                // made indexing a large inbox slow.
+                if (old != null && hash.equals(old.getMetadata().get("hash"))) {
+                    summary.unchanged++;
+                    continue;
+                }
                 Map<String, String> meta = new HashMap<>();
                 meta.put("connector", spec.id);
                 meta.put("kind", "connector");
+                meta.put("hash", hash);
                 knowledge.addBlocking(d.id, d.name, d.text, meta);
-                keep.add(d.id);
                 summary.added++;
             }
             for (KnowledgeSource s : knowledge.sourcesBlocking()) {
@@ -292,20 +305,31 @@ final class Connections {
      * {@link #SMS_SCAN} messages, so "my HDFC OTP" finds the HDFC message even when it is not among the latest few.
      */
     List<String> smsMatching(int limit, List<String> terms) {
+        return smsMatching(limit, terms, null);
+    }
+
+    /**
+     * As above, but inside {@code window} when the question names a period ("last week", "in October"): every message
+     * of the period is looked through, and with no terms the newest messages of the period are returned.
+     */
+    List<String> smsMatching(int limit, List<String> terms, com.tune2ai.sdk.services.ingest.TimeWindow window) {
         String[] cols = {Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE, Telephony.Sms.TYPE};
         List<String> lines = new ArrayList<>();
         List<Integer> scores = new ArrayList<>();
         Map<String, String> names = new HashMap<>();
         int scanned = 0;
-        try (Cursor c = context.getContentResolver().query(Telephony.Sms.CONTENT_URI, cols, null, null, Telephony.Sms.DATE + " DESC")) {
-            while (c != null && c.moveToNext() && scanned++ < SMS_SCAN && lines.size() < limit * 4) {
+        String where = window == null ? null : Telephony.Sms.DATE + " >= ? AND " + Telephony.Sms.DATE + " < ?";
+        String[] args = window == null ? null : new String[]{String.valueOf(window.getFromMillis()), String.valueOf(window.getToMillis())};
+        int scanLimit = window == null ? SMS_SCAN : SMS_INDEX_MAX;
+        try (Cursor c = context.getContentResolver().query(Telephony.Sms.CONTENT_URI, cols, where, args, Telephony.Sms.DATE + " DESC")) {
+            while (c != null && c.moveToNext() && scanned++ < scanLimit && lines.size() < limit * 4) {
                 String address = nullToEmpty(c.getString(0));
                 String who = names.computeIfAbsent(address, this::contactName);
                 String body = nullToEmpty(c.getString(1)).replace('\n', ' ').trim();
                 String hay = (who + " " + address + " " + body).toLowerCase(Locale.ROOT);
                 int score = 0;
                 for (String t : terms) if (hay.contains(t)) score++;
-                if (score == 0) continue;
+                if (score == 0 && !terms.isEmpty()) continue;
                 boolean sent = c.getInt(3) == Telephony.Sms.MESSAGE_TYPE_SENT;
                 lines.add("- " + fmt(WHEN, c.getLong(2)) + " · " + (sent ? "Me → " + who : who) + ": " + truncate(body, 160));
                 scores.add(score);
@@ -410,42 +434,60 @@ final class Connections {
     }
 
     /** Most recent 40 conversations, last 60 messages each, one document per conversation. */
+    /**
+     * One document per conversation per month for the last 13 months, so an old message is as findable as a new one
+     * (the older design kept only the 60 newest messages of the 40 newest conversations). A document that did not
+     * change since the last sync is skipped by {@link #sync}, so a refresh only embeds the new messages.
+     * Every received message is also checked for payments: see {@link com.tune2ai.sdk.services.ingest.BankSms}.
+     */
     private List<Doc> readSms() {
-        Map<Long, List<String>> threads = new LinkedHashMap<>();
+        // key: thread + month. Lines are collected newest first and reversed when written.
+        Map<String, List<String>> groups = new LinkedHashMap<>();
+        Map<String, String> titles = new HashMap<>();
         Map<Long, String> who = new HashMap<>();
         String[] cols = {Telephony.Sms.THREAD_ID, Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE, Telephony.Sms.TYPE};
         List<com.tune2ai.sdk.services.ingest.BankTransaction> transactions = new ArrayList<>();
         long oldest = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(400);
         int scanned = 0;
-        try (Cursor c = context.getContentResolver().query(Telephony.Sms.CONTENT_URI, cols, Telephony.Sms.DATE + " > ?", new String[]{String.valueOf(oldest)}, Telephony.Sms.DATE + " DESC")) {
-            while (c != null && c.moveToNext()) {
-                // Every received message of the last ~13 months is checked for payments, so month totals are complete
-                // even for conversations too old or too many to be indexed as text below.
-                if (scanned++ < 30000 && c.getInt(4) != Telephony.Sms.MESSAGE_TYPE_SENT) {
-                    com.tune2ai.sdk.services.ingest.BankTransaction t = com.tune2ai.sdk.services.ingest.BankSms.parse(nullToEmpty(c.getString(2)), c.getLong(3));
+        try (Cursor c = context.getContentResolver().query(Telephony.Sms.CONTENT_URI, cols, Telephony.Sms.DATE + " > ?",
+                new String[]{String.valueOf(oldest)}, Telephony.Sms.DATE + " DESC")) {
+            while (c != null && c.moveToNext() && scanned++ < SMS_INDEX_MAX) {
+                long thread = c.getLong(0);
+                long date = c.getLong(3);
+                String body = nullToEmpty(c.getString(2)).trim();
+                boolean sent = c.getInt(4) == Telephony.Sms.MESSAGE_TYPE_SENT;
+                if (!sent) {
+                    com.tune2ai.sdk.services.ingest.BankTransaction t = com.tune2ai.sdk.services.ingest.BankSms.parse(body, date);
                     if (t != null) transactions.add(t);
                 }
-                long thread = c.getLong(0);
-                if (!threads.containsKey(thread) && threads.size() >= 40) continue;
-                List<String> lines = threads.computeIfAbsent(thread, k -> new ArrayList<>());
-                if (lines.size() >= 60) continue;
-                String address = c.getString(1);
-                if (!who.containsKey(thread)) who.put(thread, contactName(address));
-                boolean sent = c.getInt(4) == Telephony.Sms.MESSAGE_TYPE_SENT;
-                lines.add(fmt(WHEN, c.getLong(3)) + " · " + (sent ? "Me" : who.get(thread)) + ": " + nullToEmpty(c.getString(2)).trim());
+                if (!who.containsKey(thread)) who.put(thread, contactName(c.getString(1)));
+                String month = fmt(MONTH, date);
+                String key = thread + ":" + monthKey(date);
+                List<String> lines = groups.computeIfAbsent(key, k -> new ArrayList<>());
+                titles.put(key, who.get(thread) + " · " + month);
+                if (lines.size() < SMS_PER_DOC) lines.add(fmt(WHEN, date) + " · " + (sent ? "Me" : who.get(thread)) + ": " + body);
             }
         }
         List<Doc> docs = new ArrayList<>();
-        for (Map.Entry<Long, List<String>> e : threads.entrySet()) {
+        for (Map.Entry<String, List<String>> e : groups.entrySet()) {
             List<String> lines = e.getValue();
             Collections.reverse(lines); // oldest first reads naturally
-            String name = "SMS with " + who.get(e.getKey());
-            docs.add(new Doc("conn:sms:" + e.getKey(), name, "# SMS text messages with " + who.get(e.getKey()) + "\n\n" + String.join("\n", lines)));
+            String title = titles.get(e.getKey());
+            docs.add(new Doc("conn:sms:" + e.getKey(), "SMS with " + title, "# SMS text messages with " + title + "\n\n" + String.join("\n", lines)));
         }
         for (com.tune2ai.sdk.services.ingest.BankSummaryDoc d : com.tune2ai.sdk.services.ingest.BankSms.monthlyDocuments(transactions, java.time.ZoneId.systemDefault())) {
             docs.add(new Doc(d.getId(), d.getName(), d.getText()));
         }
         return docs;
+    }
+
+    private static final int SMS_INDEX_MAX = 30_000; // newest messages read for indexing: ~13 months of a busy inbox
+    private static final int SMS_PER_DOC = 120;      // newest messages of one conversation in one month
+
+    private static String monthKey(long millis) {
+        java.util.Calendar cal = java.util.Calendar.getInstance();
+        cal.setTimeInMillis(millis);
+        return cal.get(java.util.Calendar.YEAR) + "-" + String.format(Locale.ROOT, "%02d", cal.get(java.util.Calendar.MONTH) + 1);
     }
 
     /** One document per month, with a heading per day, so "what's on Friday" finds the right day. */

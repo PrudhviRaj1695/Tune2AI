@@ -20,4 +20,12 @@ public class PhoneContextSourceTest {
         assertEquals(Collections.emptyList(), PhoneContextSource.searchTerms("show my latest messages"));
         assertEquals(Collections.emptyList(), PhoneContextSource.searchTerms("read my sms"));
     }
+
+    @Test
+    public void aPeriodInTheQuestionIsFoundByTheTimeParser() {
+        com.tune2ai.sdk.services.ingest.TimeWindow w = com.tune2ai.sdk.services.ingest.TimeWindows.parse(
+                "total spent for month of nov sms", System.currentTimeMillis(), java.time.ZoneId.systemDefault());
+        org.junit.Assert.assertNotNull(w);
+        org.junit.Assert.assertTrue(w.getFromMillis() < w.getToMillis());
+    }
 }
