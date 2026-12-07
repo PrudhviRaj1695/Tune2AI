@@ -619,7 +619,9 @@ class RagContextSource(
         }
         val source = if (documentsOnly()) {
             "Answer only from these passages: quote the exact figure, name, or date they give and cite the passage like [1]. " +
-                "If they do not contain the answer, say you could not find it in the user's documents; do not use outside knowledge."
+                "If they do not contain the answer, say you could not find it in the user's documents; do not use outside knowledge. " +
+                "Copy figures, names and dates exactly as written; never add up, estimate, convert or round them yourself, " +
+                "and never write a name, number or date that is not in the passages (a total is shown only if a passage states it)."
         } else {
             "Use them when they answer the question and cite each one you use like [1]. If they do not contain the answer, " +
                 "say so instead of guessing."

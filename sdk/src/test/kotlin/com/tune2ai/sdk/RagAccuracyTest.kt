@@ -109,6 +109,7 @@ class RagAccuracyTest {
         // With a match, the answer-only rule is spelled out.
         val found = strict.fetch("how many days of annual leave", model)
         assertTrue(strict.render(found).contains("Answer only from these passages"))
+        assertTrue(strict.render(found).contains("never add up, estimate, convert or round"))
     }
 
     @Test

@@ -34,7 +34,7 @@ public final class StudioApp extends Application {
                             15_000, 60_000, () -> remote.provider))
                     // v7: asks for Markdown structure (Studio renders it) and knows the date, so questions about
                     // "today" or "next Friday" over calendar and message sources make sense.
-                    .addPromptTemplate(new PromptTemplate("helpful-assistant", 7, MainActivity.SYSTEM_PROMPT, Collections.singleton("today")))
+                    .addPromptTemplate(new PromptTemplate("helpful-assistant", 8, MainActivity.SYSTEM_PROMPT, Collections.singleton("today")))
                     .defaultPromptTemplate("helpful-assistant")
                     // Live messages, calls, calendar, and notifications for questions about them.
                     .addContextSource(phone)

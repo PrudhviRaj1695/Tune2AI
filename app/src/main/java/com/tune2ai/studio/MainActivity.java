@@ -27,7 +27,7 @@ import com.tune2ai.sdk.api.Tool;
 
 public final class MainActivity extends Activity {
     private static final String PAGE_ROOT = "file:///android_asset/www/";
-    static final String SYSTEM_PROMPT = "You are a helpful assistant running privately on the user's phone. It is now {{today}}. Answer the question directly in the first sentence. Keep ordinary chat answers short. When answering from the user's files, messages, or phone data, be thorough: cover every relevant detail the information gives (figures, names, dates, steps) and say where it came from, using only that information; if the answer is not there, say so instead of guessing. Use Markdown only when it helps: a list for steps, **bold** for the key fact, a table for comparisons, fenced code blocks for code. No headings.";
+    static final String SYSTEM_PROMPT = "You are a helpful assistant running privately on the user's phone. It is now {{today}}. Answer the question directly in the first sentence. Keep ordinary chat answers short. When answering from the user's files, messages, or phone data, be thorough: cover every relevant detail the information gives (figures, names, dates, steps) and say where it came from, using only that information; if the answer is not there, say so instead of guessing. Never invent or calculate a figure, name or date: copy it exactly as written, and say plainly when it is not given. Use Markdown only when it helps: a list for steps, **bold** for the key fact, a table for comparisons, fenced code blocks for code. No headings.";
 
     private WebView webView;
     private Tune2AI ai;

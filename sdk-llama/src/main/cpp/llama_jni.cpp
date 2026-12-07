@@ -437,14 +437,18 @@ Java_com_tune2ai_sdk_llama_LlamaNative_generate(JNIEnv * env, jclass, jlong hand
     jclass sink_class = env->GetObjectClass(sink);
     jmethodID on_piece = env->GetMethodID(sink_class, "onPiece", "([B)Z");
 
+    // The penalty divides the score of any token generated in the last 64, which also hits the digits and names an
+    // answer must copy from the passages ("1,090.00" has three zeros). 1.05 still stops list loops but costs the
+    // copied figures far less than 1.1 did.
+    constexpr float REPEAT_PENALTY = 1.05f;
     llama_sampler * smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
     if (temperature <= 0.0f) {
-        llama_sampler_chain_add(smpl, llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 64, 1.1f, 0.0f, 0.0f));
+        llama_sampler_chain_add(smpl, llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 64, REPEAT_PENALTY, 0.0f, 0.0f));
         llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
     } else {
         // Small models loop ("1. ... 1. ... 1. ...") until the token budget runs out, which is both a wrong answer
         // and the slowest one. A mild penalty on the last 64 tokens stops that; min-p drops the unlikely tail.
-        llama_sampler_chain_add(smpl, llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 64, 1.1f, 0.0f, 0.0f));
+        llama_sampler_chain_add(smpl, llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 64, REPEAT_PENALTY, 0.0f, 0.0f));
         llama_sampler_chain_add(smpl, llama_sampler_init_top_k(40));
         llama_sampler_chain_add(smpl, llama_sampler_init_top_p(0.95f, 1));
         llama_sampler_chain_add(smpl, llama_sampler_init_min_p(0.05f, 1));

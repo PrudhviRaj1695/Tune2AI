@@ -109,7 +109,7 @@ final class StudioBridge {
                     req.isNull("backend") ? null : req.getString("backend"),
                     120_000L,
                     replyTokens(req.optInt("maxTokens", 512)),
-                    (float) req.optDouble("temperature", 0.7),
+                    groundedTemperature((float) req.optDouble("temperature", 0.7)),
                     null,
                     Collections.singletonMap("today", MainActivity.today()));
             String prompt = req.getString("prompt");
@@ -136,6 +136,16 @@ final class StudioBridge {
             return "";
         }
     }
+
+    /**
+     * While Local intelligence is on, answers are meant to repeat what the documents say, so sampling is kept
+     * near-deterministic: a higher temperature makes a small model swap a digit or a name for a likelier one.
+     */
+    private float groundedTemperature(float requested) {
+        return ai.getKnowledge().getEnabled() ? Math.min(requested, GROUNDED_MAX_TEMPERATURE) : requested;
+    }
+
+    private static final float GROUNDED_MAX_TEMPERATURE = 0.2f;
 
     /**
      * A detailed answer from documents needs room to be written: with detail on and knowledge in use, the reply
@@ -165,7 +175,7 @@ final class StudioBridge {
         ai.getKnowledge().setChunking(com.tune2ai.sdk.services.rag.ChunkingStrategy.of(p.getString("chunking", "auto")));
         ai.getKnowledge().setPreferredEmbeddingModel(p.getString("embedder", null));
         ai.getKnowledge().setIncludeNeighbors(p.getBoolean("neighbors", false));
-        ai.getKnowledge().setDocumentsOnly(p.getBoolean("documentsOnly", false));
+        ai.getKnowledge().setDocumentsOnly(p.getBoolean("documentsOnly", true)); // grounded by default: with nothing found, say so rather than guess
         ai.getKnowledge().setAnswerDetail(com.tune2ai.sdk.api.AnswerDetail.Companion.of(p.getString("answerDetail", "detailed")));
         ai.getKnowledge().setRerank(p.getBoolean("rerank", true));
         ai.getKnowledge().setPreferredRerankModel(p.getString("reranker", null));
