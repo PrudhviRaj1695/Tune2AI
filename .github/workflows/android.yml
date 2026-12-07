@@ -20,6 +20,16 @@ jobs:
         run: node app/src/test/js/markdown.test.js
       - name: Build and test
         run: ./gradlew :sdk:assembleRelease :sdk:testDebugUnitTest :sdk-remote:testDebugUnitTest :sdk-llama:assembleRelease :app:testStandardDebugUnitTest :app:assembleDebug
+      # The shrunk (R8) release build must keep compiling and linting: it is the one that ships. Left unsigned here;
+      # signing needs the upload key (TUNE2AI_KEYSTORE* secrets), see docs/release.md.
+      - name: Release build (shrunk, unsigned) and bundle
+        run: ./gradlew :app:assembleStandardRelease :app:bundleStandardRelease
+      - name: Upload R8 mapping (needed to read release crash reports)
+        uses: actions/upload-artifact@v4
+        with:
+          name: tune2ai-studio-standard-release-mapping
+          path: app/build/outputs/mapping/standardRelease/mapping.txt
+          if-no-files-found: warn
       # standard: installs from a browser or file manager (no SMS, call log, or notification access).
       - name: Upload Studio APK (standard)
         uses: actions/upload-artifact@v4

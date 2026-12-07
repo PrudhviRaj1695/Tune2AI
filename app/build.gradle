@@ -18,8 +18,34 @@ android {
         applicationId 'com.tune2ai.studio'
         minSdk 26
         targetSdk 36
-        versionCode 1
-        versionName '1.0.0'
+        // CI sets these from the tag (-PversionCode=… -PversionName=…); local builds keep the defaults.
+        versionCode((findProperty('versionCode') ?: '1').toString().toInteger())
+        versionName((findProperty('versionName') ?: '1.0.0').toString())
+    }
+
+    // Signing: the upload key never lives in the repo. Set TUNE2AI_KEYSTORE (path), TUNE2AI_KEYSTORE_PASSWORD,
+    // TUNE2AI_KEY_ALIAS and TUNE2AI_KEY_PASSWORD in the environment (CI secrets). Without them the release build is
+    // left unsigned, so a build that was not signed on purpose can never be mistaken for a shippable one.
+    def keystorePath = System.getenv('TUNE2AI_KEYSTORE')
+    signingConfigs {
+        if (keystorePath) {
+            release {
+                storeFile file(keystorePath)
+                storePassword System.getenv('TUNE2AI_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('TUNE2AI_KEY_ALIAS')
+                keyPassword System.getenv('TUNE2AI_KEY_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            // R8 shrinks code and resources; proguard-rules.pro keeps what native code and the page call by name.
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (keystorePath) signingConfig signingConfigs.release
+        }
     }
 
     // Play Protect blocks sideloaded apps that request SMS or notification access (fraud protection,
