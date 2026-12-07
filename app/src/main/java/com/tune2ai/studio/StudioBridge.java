@@ -193,12 +193,21 @@ final class StudioBridge {
                     .put("remoteContext", ai.getPrivacy().getPersonalContextWithRemote())
                     .put("privateMode", p.getBoolean("privateMode", false))
                     .put("favoriteModel", p.getString("favoriteModel", ""))
+                    .put("version", appVersion())
                     .put("chunking", ai.getKnowledge().getChunking().getId())
                     .put("neighbors", ai.getKnowledge().getIncludeNeighbors())
                     .put("strategies", strategies)
                     .toString();
         } catch (JSONException e) {
             return "{}";
+        }
+    }
+
+    private String appVersion() {
+        try {
+            return activity.getPackageManager().getPackageInfo(activity.getPackageName(), 0).versionName;
+        } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException e) {
+            return "";
         }
     }
 
@@ -490,6 +499,39 @@ final class StudioBridge {
         } catch (IOException | JSONException e) {
             notice("Could not erase the chats: " + e.getMessage());
         }
+    }
+
+    /**
+     * Deletes everything Studio holds about the user: chats, the search index and its documents, picked folders,
+     * connections (and the notifications they stored), and the downloaded models. Settings stay. Runs in the background
+     * and says when it is done.
+     */
+    @JavascriptInterface
+    public void eraseEverything() {
+        eraseAllChats();
+        indexer.execute(() -> {
+            try {
+                for (Connections.Spec spec : Connections.ALL) connections.disconnect(spec);
+                for (String folder : connector.folders()) connector.removeFolder(folder);
+                for (com.tune2ai.sdk.api.KnowledgeSource src : ai.getKnowledge().sourcesBlocking()) ai.getKnowledge().removeBlocking(src.getId());
+            } catch (RuntimeException e) {
+                notice("Could not erase everything: " + e.getMessage());
+                return;
+            }
+            knowledgeChanged();
+            connectionsChanged();
+            deleteAllModels();
+            notice("Everything was erased from this phone.");
+        });
+    }
+
+    /** Opens the share sheet with a report of a bad answer, so the user picks where it goes (mail, notes) and sees what is sent. */
+    @JavascriptInterface
+    public void reportAnswer(String text) {
+        Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(Intent.EXTRA_SUBJECT, "Tune2AI: problem with an answer")
+                .putExtra(Intent.EXTRA_TEXT, text == null ? "" : text);
+        activity.startActivity(Intent.createChooser(send, "Report this answer").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
 
     @JavascriptInterface

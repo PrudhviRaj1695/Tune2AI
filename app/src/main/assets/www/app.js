@@ -454,6 +454,7 @@ function loadSettings() {
   settings = live ? JSON.parse(bridge.settings())
     : settings || { prompt: DEFAULT_PROMPT, defaultPrompt: DEFAULT_PROMPT, customPrompt: false, promptVersion: 5, chunking: "auto", neighbors: false };
   $("#system-prompt").value = settings.prompt;
+  $("#app-version").textContent = settings.version ? `version ${settings.version}` : "";
   markPreset();
   $("#prompt-hint").textContent = `${settings.customPrompt ? `Your prompt (v${settings.promptVersion})` : "Built-in prompt"}. Use {{today}} for the current date and time. Changes apply from your next message.`;
 }
@@ -576,6 +577,7 @@ let connections = null;
 function loadConnections() {
   connections = live ? JSON.parse(bridge.connectionsStatus()) : connections || structuredClone(PREVIEW_CONNECTIONS);
   renderConnections();
+  renderEmptyState(); // the home suggestions follow what is connected
 }
 
 function connectionRow(c) {
@@ -696,6 +698,7 @@ function loadKnowledge() {
   renderKnowledge();
   loadEvalCases();
   renderRuntime(); // the Sources context pill and trace list depend on it
+  renderEmptyState();
 }
 
 const ago = (ms) => {
@@ -1161,6 +1164,26 @@ bindRange($("#max-tokens"), $("#token-value"), (n) => n.toLocaleString("en-US"))
 
 /* ---------- Empty state and suggestions ---------- */
 let suggestionsKey = null; // what the suggestion area shows: "idle", "download", or "progress"
+/* What to suggest on the home screen: questions that fit what is connected, not sample text. With nothing connected,
+   say how to add data. Real phones only; the browser preview keeps its samples. */
+function suggestionsFor() {
+  if (!live) return CHAT_COPY.suggestions.map((s) => ({ text: s }));
+  const on = (id) => !!connections?.connections?.some((c) => c.id === id && c.enabled && c.granted && c.items > 0);
+  const out = [];
+  if (on("sms")) out.push({ text: "How much did I spend last month?" }, { text: "What are my latest bank messages?" });
+  if (on("calendar")) out.push({ text: "What is on my calendar this week?" });
+  if (on("calls")) out.push({ text: "Who called me yesterday?" });
+  if (on("notifications")) out.push({ text: "What notifications did I get today?" });
+  if (knowledge?.sources?.some((x) => x.kind !== "connector" && x.kind !== "note")) out.push({ text: "What are my documents about?" }, { text: "Find the key dates and amounts in my documents" });
+  if (!out.length) {
+    out.push(
+      { text: "Explain how my data stays on this phone" },
+      { text: "Add your documents, folders or messages", goto: "intelligence", primary: true },
+    );
+  }
+  return out.slice(0, 4);
+}
+
 function renderEmptyState() {
   const intro = CHAT_COPY;
   const needsModel = live && state.execution === "local" && Object.keys(MODELS).length === 0;
@@ -1192,7 +1215,9 @@ function renderEmptyState() {
       `<button class="suggestion" type="button" data-open="models"><span>See all models for this phone</span>${svgIcon("i-arrow-ne")}</button>`,
       `<button class="suggestion" type="button" data-import><span>Import a model</span>${svgIcon("i-plus")}</button>`,
     ].join("")
-    : intro.suggestions.map((s) => `<button class="suggestion" type="button"><span>${s}</span></button>`).join("");
+    : suggestionsFor().map((s) => s.goto
+      ? `<button class="suggestion is-primary" type="button" data-goto-view="${s.goto}"><span>${escapeHtml(s.text)}</span>${svgIcon("i-arrow-ne")}</button>`
+      : `<button class="suggestion" type="button"><span>${escapeHtml(s.text)}</span></button>`).join("");
   if (entering) { // fade the suggestions in once, when they first appear
     list.classList.add("is-entering");
     setTimeout(() => list.classList.remove("is-entering"), 900);
@@ -1200,7 +1225,7 @@ function renderEmptyState() {
 }
 $("#suggestions").addEventListener("click", (event) => {
   const suggestion = event.target.closest(".suggestion");
-  if (!suggestion || suggestion.matches("[data-import], [data-download], [data-open], .progress-row")) return;
+  if (!suggestion || suggestion.matches("[data-import], [data-download], [data-open], [data-goto-view], .progress-row")) return;
   els.prompt.value = suggestion.textContent.trim();
   updateSend();
   els.prompt.focus();
@@ -1549,6 +1574,12 @@ document.addEventListener("click", (event) => {
   }
   const retry = event.target.closest("[data-retry]");
   if (retry && !state.run) run(retry.closest(".msg")._prompt);
+  const report = event.target.closest("[data-report]");
+  if (report) {
+    const msgEl = report.closest(".msg");
+    const text = `What I asked:\n${msgEl._prompt || ""}\n\nThe answer:\n${msgEl._raw || ""}\n\nWhat was wrong:\n`;
+    if (live) bridge.reportAnswer(text); else toast("Preview: would open the share sheet.");
+  }
   const more = event.target.closest("[data-continue]");
   if (more && !state.run) {
     more.closest(".cut-note").remove();
@@ -1652,6 +1683,7 @@ function run(text) {
       foot.innerHTML = `
         <button class="foot-action" type="button" data-copy-reply aria-label="Copy reply">${svgIcon("i-copy")}</button>
         <button class="foot-action" type="button" data-retry aria-label="Ask again">${svgIcon("i-refresh")}</button>
+        <button class="foot-action" type="button" data-report aria-label="Report this answer">${svgIcon("i-alert")}</button>
         ${statsBar({ firstMs: firstMs ?? 0, totalMs: stats.totalMs, tps: stats.tps, tokens: stats.tokens, hardware: stats.hardware })}`;
     } else {
       items.forEach((li) => { if (li.dataset.state === "active") li.dataset.state = "cancelled"; });
@@ -1844,6 +1876,7 @@ function addSavedAssistant(m, prompt) {
   $(".msg-foot", msg).innerHTML = m.status === "cancelled" ? `<span class="chip" data-state="cancelled">Cancelled</span>` : `
     <button class="foot-action" type="button" data-copy-reply aria-label="Copy reply">${svgIcon("i-copy")}</button>
     <button class="foot-action" type="button" data-retry aria-label="Ask again">${svgIcon("i-refresh")}</button>
+    <button class="foot-action" type="button" data-report aria-label="Report this answer">${svgIcon("i-alert")}</button>
     ${m.stats ? statsBar(m.stats) : ""}`;
 }
 
@@ -2000,6 +2033,23 @@ window.visualViewport?.addEventListener("resize", syncKeyboard);
    and the screen jumps back. Cancelling the press keeps the focus where it is; the tap still counts as a click. */
 ["#pm-chip", "#li-chip"].forEach((selector) => {
   for (const type of ["pointerdown", "mousedown"]) $(selector).addEventListener(type, (event) => event.preventDefault());
+});
+
+/* ---------- Erase everything: asks for a second tap (the page has no confirm dialog) ---------- */
+let eraseArmed = null;
+$("#erase-everything").addEventListener("click", (event) => {
+  const button = event.currentTarget;
+  if (!eraseArmed) {
+    button.textContent = "Tap again to erase everything";
+    eraseArmed = setTimeout(() => { eraseArmed = null; button.textContent = "Erase everything"; }, 5000);
+    return;
+  }
+  clearTimeout(eraseArmed);
+  eraseArmed = null;
+  button.textContent = "Erase everything";
+  if (live) bridge.eraseEverything();
+  else toast("Preview: nothing to erase.");
+  startNewChat(false);
 });
 
 /* ---------- Erase all chats (one click, in Chats) ---------- */

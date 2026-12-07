@@ -362,6 +362,30 @@
           </div>
         </fieldset>
 
+        <fieldset class="group">
+          <legend>Your data</legend>
+          <p class="hint">Chats, documents, messages and everything searched stay on this phone. Nothing is sent anywhere unless you turn on a remote model, and then only the chat text.</p>
+          <div class="form-actions"><button class="pill-button danger" type="button" id="erase-everything">Erase everything</button></div>
+          <p class="hint">Deletes chats, the search index, connected folders and apps, and downloaded models. Settings stay.</p>
+        </fieldset>
+
+        <details class="group collapsible">
+          <summary><span>About Tune2AI</span><svg class="icon" aria-hidden="true"><use href="#i-chevron" /></svg></summary>
+          <div class="card about-text">
+            <p><strong>Tune2AI Studio</strong> <span id="app-version"></span></p>
+            <p>Answers are written by an AI model and can be wrong. Check anything important, especially amounts, dates and names; figures not found in your data are marked under each answer. Totals from bank messages cover only recognised formats and are not financial advice.</p>
+            <h4>Open-source software</h4>
+            <ul>
+              <li>llama.cpp (MIT licence): runs the models on your phone</li>
+              <li>Tesseract OCR and its English data (Apache 2.0): reads scanned pages</li>
+              <li>AndroidX WorkManager, Kotlin and kotlinx libraries (Apache 2.0)</li>
+              <li>Inter typeface (SIL Open Font License 1.1)</li>
+            </ul>
+            <h4>Models</h4>
+            <p>Each downloadable model has its own licence, shown on its Hugging Face page. Llama models are built with Meta Llama 3 and are used under the Llama Community Licence: <strong>Built with Llama</strong>.</p>
+          </div>
+        </details>
+
         <details class="group collapsible">
           <summary><span>About your phone</span><svg class="icon" aria-hidden="true"><use href="#i-chevron" /></svg></summary>
           <div class="card list" id="about-phone"></div>
