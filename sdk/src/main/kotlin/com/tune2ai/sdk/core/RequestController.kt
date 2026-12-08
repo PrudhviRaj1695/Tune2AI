@@ -29,6 +29,8 @@ data class AssembledContext(
     val summary: String,
     val included: List<String> = emptyList(),
     val omitted: List<String> = emptyList(),
+    /** A finished answer from the context sources: sent as it is, and no model is loaded or run. */
+    val directReply: String? = null,
 )
 
 /** Builds the model input. Implemented by the Context Manager (T2AI-022). */
@@ -78,6 +80,12 @@ class RequestController(
             val assembled = context.assemble(messages, route.model, options, remote = route.backend.capabilities.requiresNetwork)
             evidence?.record(requestId, assembled.messages)
             emit(Progress(requestId, Stage.CONTEXT_ASSEMBLED, assembled.summary, assembled.included + assembled.omitted.map { "omitted $it" }))
+
+            assembled.directReply?.let { reply ->
+                emit(Tune2AIEvent.TextDelta(requestId, reply))
+                emit(Tune2AIEvent.Completed(requestId, Usage(0, clock() - start, clock() - start)))
+                return@withTimeout
+            }
 
             models.acquire(route.model, route.backend).use { lease ->
                 emit(Progress(requestId, Stage.GENERATING, route.backend.id))

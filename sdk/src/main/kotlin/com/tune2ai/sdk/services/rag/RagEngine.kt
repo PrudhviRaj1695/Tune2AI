@@ -594,6 +594,7 @@ class RagContextSource(
 
     override suspend fun fetch(query: String, model: ModelDescriptor): List<ContextItem> {
         if (!enabled()) return emptyList()
+        if (isOverview(query)) return listOf(ContextItem(OVERVIEW, "The user asked what is in their documents.", overviewReply()))
         // Knowledge is an enhancement: if retrieval fails, the request goes ahead without it.
         val hits = try {
             engine.retrieveAll(withPeriod(query), passageCount(model), minSimilarity(), neighbors())
@@ -605,11 +606,31 @@ class RagContextSource(
         // Documents-only: when nothing matches a real question, say so to the model. Staying silent lets it answer
         // from general knowledge, which for a question about the user's own documents is a confident invention.
         if (hits.isEmpty() && documentsOnly() && RagEngine.terms(query).isNotEmpty()) {
-            return listOf(ContextItem(NO_MATCH, "No passage in the user's documents matches this question."))
+            return listOf(ContextItem(NO_MATCH, "No passage in the user's documents matches this question.", NOT_FOUND_REPLY))
         }
         return hits.mapIndexed { i, c ->
             val where = listOfNotNull(c.sourceName, c.section).joinToString(" › ")
             ContextItem(c.ref, "[${i + 1}] $where\n${c.text}")
+        }
+    }
+
+    /** What is indexed, as a finished answer: file names and counts, no model involved. */
+    private suspend fun overviewReply(): String {
+        val sources = try { engine.sources() } catch (e: CancellationException) { throw e } catch (e: Exception) { emptyList() }
+        if (sources.isEmpty()) {
+            return "**Answer:** Nothing is indexed yet. Open Local intelligence and add a folder or a file, or connect Messages."
+        }
+        val phone = sources.filter { it.id.startsWith("conn:") }
+        val files = sources.filterNot { it.id.startsWith("conn:") }.sortedByDescending { it.addedAtMillis }
+        return buildString {
+            append("**Answer:** ${sources.size} items are indexed.\n")
+            if (files.isNotEmpty()) {
+                append("\n**Documents (${files.size}):**\n")
+                files.take(OVERVIEW_FILES).forEach { append("- ${it.name}\n") }
+                if (files.size > OVERVIEW_FILES) append("- and ${files.size - OVERVIEW_FILES} more\n")
+            }
+            if (phone.isNotEmpty()) append("\n**From your phone:** ${phone.size} items (messages, calendar, contacts and similar).\n")
+            append("\nAsk about one directly, for example \"summarise ${files.firstOrNull()?.name ?: "a document"}\".")
         }
     }
 
@@ -675,6 +696,17 @@ class RagContextSource(
 
     private companion object {
         const val NO_MATCH = "none"
+        const val OVERVIEW = "overview"
+        private const val OVERVIEW_FILES = 15
+        const val NOT_FOUND_REPLY = "**Answer:** I could not find this in your documents. Try naming the document, a person, a date, or an exact word from it."
+        // ponytail: wording match. A question like "what do you know about my docs" has no content words to search for;
+        // anything that asks for a specific fact is excluded. Upgrade: a small classifier.
+        private val OVERVIEW_Q = Regex("^(what|which|list|show|tell|give)\\b[^?]*\\b(my|your|the)\\s+(docs?|documents?|files?|notes|knowledge|data)\\b[^?]*\\??$")
+        private val SPECIFIC = Regex("\\d|\\b(total|amount|balance|spen[dt]|cost|price|date|when|who|how|salary|number|phone|name|summari[sz]e)\\b")
+        fun isOverview(query: String): Boolean {
+            val q = query.trim().lowercase()
+            return q.split(Regex("\\s+")).size <= 10 && OVERVIEW_Q.matches(q) && !SPECIFIC.containsMatchIn(q)
+        }
         private val SPEND_WORDS = Regex("\\b(spen[dt]\\w*|expens\\w*|debited|paid|payments?)\\b")
         private val INCOME_WORDS = Regex("\\b(earn\\w*|received|credited|income|salary)\\b")
         const val WINDOW_TOKENS_PER_PASSAGE = 600 // a passage plus its label is ~330 tokens; half the window goes to passages

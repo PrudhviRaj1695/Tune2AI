@@ -14,7 +14,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** A piece of retrieved knowledge or memory, with a reference reported in the request trace. */
-data class ContextItem(val ref: String, val text: String)
+/**
+ * One piece of context. [reply], when set, is a complete answer the source already knows: if every item that survives is
+ * such a reply, the request is answered with it and the model is not run (a small model asked to "reply in one line"
+ * will write that line and then invent more).
+ */
+data class ContextItem @JvmOverloads constructor(val ref: String, val text: String, val reply: String? = null)
 
 /** Memory (T2AI-025) and RAG (T2AI-024) plug in here; the Context Manager is their only path to a model. */
 interface ContextSource {
@@ -94,6 +99,8 @@ class ContextManager(
         val contextParts = if (contextInLatestMessage) mutableListOf() else systemParts
         // Privacy guard: personal context never goes to a remote model unless the app allows it, and
         // sensitive values in it are hidden before any model sees them.
+        var directReply: String? = null
+        var otherKept = false
         val withhold = remote && privacy != null && !privacy.personalContextWithRemote
         if (withhold && sources.isNotEmpty()) {
             omitted += "guard:personal context kept on the device (remote model)"
@@ -132,6 +139,7 @@ class ContextManager(
                     }
                 }
                 if (kept.isEmpty()) continue
+                if (kept.all { it.reply != null }) directReply = directReply ?: kept.first().reply else otherKept = true
                 contextParts += source.render(kept)
                 kept.forEach { included += "${source.name}:${it.ref}" }
             }
@@ -177,7 +185,7 @@ class ContextManager(
             if (dropped > 0) add("trimmed $dropped")
             if (sources.isNotEmpty()) add("context ${(System.nanoTime() - started) / 1_000_000} ms")
         }.joinToString(" · ")
-        return AssembledContext(assembled, summary, included, omitted)
+        return AssembledContext(assembled, summary, included, omitted, directReply.takeIf { !otherKept })
     }
 
     /**
