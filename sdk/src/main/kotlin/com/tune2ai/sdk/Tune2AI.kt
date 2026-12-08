@@ -81,7 +81,7 @@ class Tune2AI private constructor(
     private val contextManager = ContextManager(
         prompts,
         defaultTemplate,
-        sources = contextSources + RagContextSource(rag, { knowledge.passagesPerAnswer }, { knowledge.minSimilarity }, { knowledge.includeNeighbors }, { knowledge.documentsOnly }, { knowledge.answerDetail }, { knowledge.enabled }),
+        sources = contextSources + RagContextSource(rag, { knowledge.passagesPerAnswer }, { knowledge.minSimilarity }, { knowledge.includeNeighbors }, { knowledge.documentsOnly }, { knowledge.answerDetail }, { knowledge.fillContext }, { knowledge.enabled }),
         privacy = privacy,
         contextInLatestMessage = contextInLatestMessage,
         contextBudgetTokens = contextBudgetTokens,

@@ -175,6 +175,7 @@ final class StudioBridge {
         ai.getKnowledge().setChunking(com.tune2ai.sdk.services.rag.ChunkingStrategy.of(p.getString("chunking", "auto")));
         ai.getKnowledge().setPreferredEmbeddingModel(p.getString("embedder", null));
         ai.getKnowledge().setIncludeNeighbors(p.getBoolean("neighbors", false));
+        ai.getKnowledge().setFillContext(p.getBoolean("fillContext", true));
         ai.getKnowledge().setDocumentsOnly(p.getBoolean("documentsOnly", true)); // grounded by default: with nothing found, say so rather than guess
         ai.getKnowledge().setAnswerDetail(com.tune2ai.sdk.api.AnswerDetail.Companion.of(p.getString("answerDetail", "detailed")));
         ai.getKnowledge().setRerank(p.getBoolean("rerank", true));
@@ -406,6 +407,12 @@ final class StudioBridge {
     }
 
     /** Answer only from the documents: with no match, say so instead of using general knowledge. */
+    @JavascriptInterface
+    public void setFillContext(boolean on) {
+        ai.getKnowledge().setFillContext(on);
+        settingsPrefs().edit().putBoolean("fillContext", on).apply();
+    }
+
     @JavascriptInterface
     public void setDocumentsOnly(boolean on) {
         ai.getKnowledge().setDocumentsOnly(on);
@@ -1014,6 +1021,7 @@ final class StudioBridge {
             o.put("chunking", chunking);
             o.put("neighbors", ai.getKnowledge().getIncludeNeighbors());
             o.put("documentsOnly", ai.getKnowledge().getDocumentsOnly());
+            o.put("fillContext", ai.getKnowledge().getFillContext());
             o.put("backgroundSync", BackgroundSync.enabled(activity));
             o.put("contextWindow", settingsPrefs().getInt("contextWindow", 0));
             o.put("ocr", connector.ocrEnabled());

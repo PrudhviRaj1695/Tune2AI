@@ -145,6 +145,10 @@
                 <input type="checkbox" role="switch" id="documents-only-switch" />
               </label>
               <label class="switch-row">
+                <span><strong>Use the whole context window</strong><small>Gives the model as many matching passages as fit its window (up to 16), so questions that need many facts, like every transaction in a month, are answered from all of them instead of the first few. Slower to start answering: turn off for the fastest replies.</small></span>
+                <input type="checkbox" role="switch" id="fill-context-switch" />
+              </label>
+              <label class="switch-row">
                 <span><strong>Read text in scans and photos</strong><small>Reads scanned PDF pages and pictures of documents on the phone (English; nothing is uploaded). Takes a minute or two per long scan. Applies to files added or changed from now on.</small></span>
                 <input type="checkbox" role="switch" id="ocr-switch" />
               </label>

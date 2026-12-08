@@ -587,6 +587,7 @@ class RagContextSource(
     private val neighbors: () -> Boolean = { false },
     private val documentsOnly: () -> Boolean = { false },
     private val detail: () -> AnswerDetail = { AnswerDetail.BALANCED },
+    private val fillWindow: () -> Boolean = { false },
     private val enabled: () -> Boolean = { true }, // last, so a trailing lambda still means "enabled"
 ) : ContextSource {
     override val name = "rag"
@@ -595,7 +596,7 @@ class RagContextSource(
         if (!enabled()) return emptyList()
         // Knowledge is an enhancement: if retrieval fails, the request goes ahead without it.
         val hits = try {
-            engine.retrieveAll(query, limit() + if (detail() == AnswerDetail.DETAILED) 2 else 0, minSimilarity(), neighbors())
+            engine.retrieveAll(query, passageCount(model), minSimilarity(), neighbors())
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -610,6 +611,18 @@ class RagContextSource(
             val where = listOfNotNull(c.sourceName, c.section).joinToString(" › ")
             ContextItem(c.ref, "[${i + 1}] $where\n${c.text}")
         }
+    }
+
+    /**
+     * How many passages to look for. The setting is a floor; with [fillWindow] the count grows with the model's window
+     * (one passage per [WINDOW_TOKENS_PER_PASSAGE] tokens, at most [MAX_PASSAGES]), because a passage is about 300
+     * tokens and five of them leave most of a 16K window empty. Only passages that pass the relevance gates are
+     * returned, so a narrow question still gets a few; the Context Manager then keeps as many as fit the window.
+     */
+    private fun passageCount(model: ModelDescriptor): Int {
+        val base = limit() + if (detail() == AnswerDetail.DETAILED) 2 else 0
+        if (!fillWindow()) return base
+        return (model.contextLength / WINDOW_TOKENS_PER_PASSAGE).coerceIn(base, maxOf(base, MAX_PASSAGES))
     }
 
     override fun render(items: List<ContextItem>): String {
@@ -639,6 +652,8 @@ class RagContextSource(
 
     private companion object {
         const val NO_MATCH = "none"
+        const val WINDOW_TOKENS_PER_PASSAGE = 600 // a passage plus its label is ~330 tokens; half the window goes to passages
+        const val MAX_PASSAGES = 16
 
         /** The reply layout the Studio shows: one bold answer line, bullet details, and a Sources list the app adds. */
         const val LAYOUT = "Format the reply in Markdown: first one line starting with \"**Answer:**\" that states the answer directly; " +

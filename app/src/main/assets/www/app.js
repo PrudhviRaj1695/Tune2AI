@@ -502,6 +502,7 @@ function renderChunking(k) {
     </label>`).join("");
   $("#neighbors-switch").checked = !!k.neighbors;
   $("#documents-only-switch").checked = !!k.documentsOnly;
+  $("#fill-context-switch").checked = k.fillContext !== false;
   $("#background-sync-switch").checked = k.backgroundSync !== false;
   $("#ocr-switch").checked = k.ocr !== false;
   $("#answer-detail").value = k.answerDetail || "detailed";
@@ -536,6 +537,12 @@ $("#background-sync-switch").addEventListener("change", () => {
   if (live) bridge.setBackgroundSync(on);
   else knowledge.backgroundSync = on;
   toast(on ? "Sources will refresh in the background." : "Background refresh is off.");
+});
+$("#fill-context-switch").addEventListener("change", () => {
+  const on = $("#fill-context-switch").checked;
+  if (live) bridge.setFillContext(on);
+  else knowledge.fillContext = on;
+  toast(on ? "Answers now use as much of the context window as fits." : "Answers use only a few passages: faster.");
 });
 $("#documents-only-switch").addEventListener("change", () => {
   const on = $("#documents-only-switch").checked;

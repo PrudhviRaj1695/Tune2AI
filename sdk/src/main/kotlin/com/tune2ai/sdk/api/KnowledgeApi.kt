@@ -30,6 +30,13 @@ class KnowledgeApi internal constructor(
     @Volatile var minSimilarity: Float = RagEngine.MIN_COSINE
         set(value) { field = value.coerceIn(0.3f, 0.9f) }
 
+    /**
+     * Use the model's window: look for more passages in a bigger window ([passagesPerAnswer] is the minimum), up to
+     * 16, instead of a fixed few. Only passages that match the question are added, and the Context Manager still
+     * trims to what fits. Turn off for the fastest, shortest prompts. Default true.
+     */
+    @Volatile var fillContext: Boolean = true
+
     /** Adds the passage before and after each match, for more surrounding context. Off by default. */
     @Volatile var includeNeighbors: Boolean = false
 
