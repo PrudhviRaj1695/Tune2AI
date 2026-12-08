@@ -21,7 +21,7 @@ import java.util.regex.Pattern;
  */
 final class PhoneContextSource extends BlockingContextSource {
     private static final Pattern SMS = Pattern.compile("\\b(sms|texts?|texted|mess\\w{2,8}|msgs?|otp|inbox|sent|send|debited|credited|"
-            + "transactions?|upi|bank|delivery|delivered|order|courier|bill|payments?|paid|code)\\b");
+            + "transactions?|upi|bank|spen[dt]\\w*|spending|expenses?|delivery|delivered|order|courier|bill|payments?|paid|code)\\b");
     private static final Pattern GENERIC = Pattern.compile("(sms|texts?|texted|mess\\w{2,8}|msgs?|inbox|sent|send)");
     private static final Pattern CALLS = Pattern.compile("\\b(calls?|called|calling|missed|dialed|dialled|rang)\\b");
     private static final Pattern CALENDAR = Pattern.compile(
@@ -95,7 +95,7 @@ final class PhoneContextSource extends BlockingContextSource {
             "yesterday", "say", "said", "have", "has", "had", "was", "were", "are", "you", "your", "this", "that", "there",
             "please", "can", "could", "would", "my", "me", "mine", "our", "is", "it", "its", "of", "to", "in", "on", "at",
             "check", "see", "got", "received", "receive", "list", "summarize", "summarise", "today's", "week", "month",
-            "one", "ones", "some", "many", "much", "anything", "something", "them", "they", "he", "she", "his", "her"));
+            "spent", "spend", "spending", "expense", "expenses", "one", "ones", "some", "many", "much", "anything", "something", "them", "they", "he", "she", "his", "her"));
 
     private static void add(List<ContextItem> items, String ref, String title, List<String> lines) {
         items.add(new ContextItem(ref, title + ":\n" + (lines.isEmpty() ? "(none)" : String.join("\n", lines))));

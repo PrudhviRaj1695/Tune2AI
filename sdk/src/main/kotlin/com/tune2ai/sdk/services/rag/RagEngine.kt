@@ -596,7 +596,7 @@ class RagContextSource(
         if (!enabled()) return emptyList()
         // Knowledge is an enhancement: if retrieval fails, the request goes ahead without it.
         val hits = try {
-            engine.retrieveAll(query, passageCount(model), minSimilarity(), neighbors())
+            engine.retrieveAll(withPeriod(query), passageCount(model), minSimilarity(), neighbors())
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -611,6 +611,29 @@ class RagContextSource(
             val where = listOfNotNull(c.sourceName, c.section).joinToString(" › ")
             ContextItem(c.ref, "[${i + 1}] $where\n${c.text}")
         }
+    }
+
+    /**
+     * "How much did I spend last month" names no month, so nothing in it matches the monthly bank summaries
+     * ("Total spent in November 2026"). Add the month names the question's period covers, and the summary's own
+     * wording for spending or income, so those documents rank above unrelated ones that merely mention money.
+     */
+    private fun withPeriod(query: String): String {
+        val q = query.lowercase()
+        val zone = java.time.ZoneId.systemDefault()
+        val window = com.tune2ai.sdk.services.ingest.TimeWindows.parse(q, System.currentTimeMillis(), zone)
+        val extra = ArrayList<String>()
+        if (window != null) {
+            var month = java.time.Instant.ofEpochMilli(window.fromMillis).atZone(zone).toLocalDate().withDayOfMonth(1)
+            val end = java.time.Instant.ofEpochMilli(window.toMillis - 1).atZone(zone).toLocalDate()
+            while (!month.isAfter(end) && extra.size < 3) {
+                extra += "${month.month.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.ENGLISH)} ${month.year}"
+                month = month.plusMonths(1)
+            }
+        }
+        if (SPEND_WORDS.containsMatchIn(q)) extra += "Total spent"
+        if (INCOME_WORDS.containsMatchIn(q)) extra += "Total received"
+        return if (extra.isEmpty()) query else query + " " + extra.joinToString(" ")
     }
 
     /**
@@ -652,6 +675,8 @@ class RagContextSource(
 
     private companion object {
         const val NO_MATCH = "none"
+        private val SPEND_WORDS = Regex("\\b(spen[dt]\\w*|expens\\w*|debited|paid|payments?)\\b")
+        private val INCOME_WORDS = Regex("\\b(earn\\w*|received|credited|income|salary)\\b")
         const val WINDOW_TOKENS_PER_PASSAGE = 600 // a passage plus its label is ~330 tokens; half the window goes to passages
         const val MAX_PASSAGES = 16
 
